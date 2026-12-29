@@ -148,6 +148,7 @@ import {
   Author,
   ChangeState,
   DEFAULT_PREVIEW_HEIGHT,
+  EXPORT_FORMATS,
   Id,
   LocalTranscriptionModel,
   MediaFolderPath,
@@ -458,6 +459,23 @@ const ExportOptions = z.object({
   omitCaptions: z.boolean().optional(),
   /** Original quality preserves HDR and uses 320 kb/s sound. */
   bestQuality: z.boolean().optional(),
+  /** Left out, H.264 in an MP4. */
+  format: z.enum(EXPORT_FORMATS).optional(),
+  /** Frames a second. Left out, the video's own, and at most 15 for a GIF. */
+  fps: z.number().min(1).max(120).optional(),
+  /** An average bitrate for H.264, H.265 or AV1. */
+  videoBitrateKbps: z.number().int().min(100).max(1_000_000).optional(),
+  /** A constant quality for H.264 and H.265 (0–51) or AV1 (0–63), in place of a bitrate. Lower is better. */
+  crf: z.number().int().min(0).max(63).optional(),
+}).superRefine(({ format = "h264", fps, videoBitrateKbps, crf }, issue) => {
+  const refuse = (path: string, message: string) => issue.addIssue({ code: "custom", path: [path], message });
+  const rated = format === "h264" || format === "h265" || format === "av1";
+  if (videoBitrateKbps !== undefined && !rated) refuse("videoBitrateKbps", "Only H.264, H.265 and AV1 take a bitrate.");
+  if (crf !== undefined && !rated) refuse("crf", "Only H.264, H.265 and AV1 take a quality.");
+  if (crf !== undefined && videoBitrateKbps !== undefined) refuse("crf", "Choose a quality or a bitrate, not both.");
+  if (crf !== undefined && crf > 51 && format !== "av1") refuse("crf", "H.264 and H.265 quality goes from 0 to 51.");
+  if (fps !== undefined && (format === "wav" || format === "aac")) refuse("fps", "Sound has no frame rate.");
+  if (fps !== undefined && fps > 50 && format === "gif") refuse("fps", "A GIF shows at most 50 frames a second.");
 });
 
 /** Where a desktop export saves its file. The ticket names a destination only the desktop app can resolve. */

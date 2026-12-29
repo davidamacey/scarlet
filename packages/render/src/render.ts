@@ -8,7 +8,7 @@ import path from "node:path";
 import { previewPixelHeight, snapToFrame } from "@scarlet/timeline";
 import type { MediaAsset, Project, ProjectSettings, Timeline, TimeRange } from "@scarlet/timeline";
 import { chipWatch } from "./chipWatch.js";
-import { FfmpegError, even, failureReason, fnum, machineBusy, runFfmpeg, sampleCount, threadedAvcPreview, withStreamInfoFallback } from "./exec.js";
+import { FfmpegError, even, failureReason, machineBusy, rateArg, runFfmpeg, sampleCount, threadedAvcPreview, withStreamInfoFallback } from "./exec.js";
 import type { FontOptions } from "./fonts.js";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
 import type { CaptionRendererMode } from "./chromeCaptions.js";
@@ -247,7 +247,7 @@ export async function renderRange(
     // Bound the amount of video a random seek must decode in an editor preview.
     ...(quality === "preview" ? ["-g", String(Math.max(1, Math.round(settings.fps / 2)))] : []),
     "-pix_fmt", pixelFormat,
-    "-r", fnum(settings.fps),
+    "-r", rateArg(settings.fps),
     ...(opts.pictureOnly ? [] : audioEncoding(settings, quality === "preview" && opts.exportHeight !== undefined)),
     ...(quality === "preview" && !opts.pictureOnly && !opts.splits?.length ? previewClock(settings) : []),
     ...(opts.cacheIntermediate ? [] : ["-movflags", "+faststart"]),

@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { TRANSITION_RENDER_REVISION, effectKind, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, graphicFileStamp, isStillAsset, lutFileStamps, mediaFilePath, nativePictureKey, packFiles, parseRate, probeMedia, readsRangeInRgb, renderTimelineFrame, timelinePreviewDecoder, transitionPackStamps, webmAlpha, webmAlphaPacks, type CaptionFonts } from "@scarlet/render";
+import { TRANSITION_RENDER_REVISION, effectKind, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, graphicFileStamp, isStillAsset, lutFileStamps, mediaFilePath, nativePictureKey, packFiles, parseRate, probeMedia, readsRangeInRgb, renderTimelineFrame, renderTimelineFrameFFmpeg, timelinePreviewDecoder, transitionPackStamps, webmAlpha, webmAlphaPacks, type CaptionFonts } from "@scarlet/render";
 import { clipEnd, intervalCandidates, isPlaybackWindow, previewPixelHeight, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planTransitions, snapToFrame, timelineDuration, type MediaAsset, type Project, type Timeline, type TimeRange, type TransitionMotion } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
@@ -163,7 +163,7 @@ export function renderRoutes(ctx: Ctx) {
   const frames = new FrameCache();
   // A GPU or a preview copy that fails does so for every frame of a scrub, so the retry is logged once a minute.
   const retried = throttledLog(line => ctx.log(line));
-  async function requestFrame(request: Request, projectId: string, key: string, priority: PicturePriority, cacheControl: string, decode: (signal: AbortSignal) => Promise<Buffer>, etag?: string) {
+  async function requestFrame(request: Request, projectId: string, key: string, priority: PicturePriority, cacheControl: string, decode: (signal: AbortSignal) => Promise<Buffer>, etag?: string, type = "image/jpeg") {
     try {
       const headers = { "Cache-Control": cacheControl, ...(etag ? { ETag: etag } : {}) };
       // Only the editor's window asks for a cut's pictures: background work yields while they look (editorFirst.ts).
@@ -172,7 +172,7 @@ export function renderRoutes(ctx: Ctx) {
       // Frames share the engine's picture lane with the agent's contact sheets. The editor's own requests go first.
       const job = frames.get(ctx, projectId, key, priority, request.signal, signal => editorFirst.making(() => decode(signal)));
       const jpeg = await ctx.track(job, projectId);
-      return new Response(new Uint8Array(jpeg), { headers: { ...headers, "Content-Type": "image/jpeg" } });
+      return new Response(new Uint8Array(jpeg), { headers: { ...headers, "Content-Type": type } });
     } catch (error) {
       if (ctx.shutdown.aborted || request.signal.aborted) return new Response(null, { status: ctx.shutdown.aborted ? 503 : 499 });
       throw error;
@@ -219,8 +219,10 @@ export function renderRoutes(ctx: Ctx) {
     if (!Number.isSafeInteger(frame) || frame < 0 || frame >= Math.ceil(sampledDuration * fps - 1e-6))
       throw badRequest("outside_timeline", "Choose a frame within the timeline.");
     const range = { start: frame / fps, end: (frame + 1) / fps };
-    const monitor = c.req.query("view") === "monitor";
-    const size = monitor ? 960 : c.req.query("w") === "640" ? 640 : 160;
+    // `w=full` is a still to keep: a PNG at the video's own size, drawn from the originals.
+    const full = c.req.query("w") === "full";
+    const monitor = full || c.req.query("view") === "monitor";
+    const size = full ? Math.max(width, height) : monitor ? 960 : c.req.query("w") === "640" ? 640 : 160;
     const moves = transitionsAt(range.start, range.end).filter(m => m.start < range.end && m.end > range.start);
     const transitions = moves.length > 0;
     const { layers, dependencies, source, hasIphone, onlyIphone } = await read(range);
@@ -233,7 +235,7 @@ export function renderRoutes(ctx: Ctx) {
     const { hwaccel: accel, engine } = ctx.settings().render;
     const plain = transitions ? undefined : source;
     const frameMedia = plain?.inputs ?? inputs;
-    const pictureInputs = nativePictureKey(frameMedia, { engine, hwaccel: accel });
+    const pictureInputs = full ? ["png", frameMedia] : nativePictureKey(frameMedia, { engine, hwaccel: accel });
     const root = ctx.paths.media(project.id);
     const packs = transitionPackStamps(moves, root);
     const key = plain
@@ -241,6 +243,11 @@ export function renderRoutes(ctx: Ctx) {
       : frameKey([project.id, composition, frame, size, pictureInputs, [...dependencies, ...webmAlphaPacks(moves, root), ...packs]], transitions);
     const sameFormat = c.req.query("format") === `${width}x${height}@${fps}`;
     return requestFrame(c.req.raw, project.id, key, monitor ? "monitor" : framePriority(c.req.query("priority")), sameFormat ? "private, no-cache" : "no-store", async signal => {
+      const lutRoots = ctx.paths.lutRoots;
+      const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
+      const chromePath = ctx.options.env?.SCARLET_CHROME || undefined;
+      const transitionPacks = packFiles(packs);
+      if (full) return renderTimelineFrameFFmpeg(project, timeline, range, root, signal, size, { lutRoots, fontDirs, chromePath, transitionPacks, format: "png" });
       const time = frame / fps;
       const targetHeight = Math.min(previewPixelHeight({ width, height }, ctx.settings().render.previewHeight), Math.ceil(size * height / Math.max(width, height)));
       const preview = await ctx.renders.coveringPreview(project, version, range, targetHeight);
@@ -260,10 +267,6 @@ export function renderRoutes(ctx: Ctx) {
           retried(`cached-frame/${preview.id}`, `[render] frame_fallback render=${logId(preview.id)} project=${logId(project.id)} version=${version} reason=cached_preview frame=${frame}: ${clip((error as Error)?.message ?? String(error))}`);
         }
       }
-      const lutRoots = ctx.paths.lutRoots;
-      const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
-      const chromePath = ctx.options.env?.SCARLET_CHROME || undefined;
-      const transitionPacks = packFiles(packs);
       const pictures = previewPictures(root, { signal });
       let usedProxy = false;
       // The editor waits on this picture: the CPU decodes it while the machine has room (`timelinePreviewDecoder`).
@@ -288,7 +291,7 @@ export function renderRoutes(ctx: Ctx) {
         retried(`frame/${project.id}`, `[render] frame_fallback project=${logId(project.id)} version=${version} reason=decode_retry frame=${frame}`);
         return renderTimelineFrame(project, timeline, range, root, signal, size, { lutRoots, fontDirs, chromePath, transitionPacks });
       }
-    }, sameFormat ? `"${key}"` : undefined);
+    }, sameFormat ? `"${key}"` : undefined, full ? "image/png" : undefined);
   });
 
   const requireRender = (renderId: string, projectId?: string) => requireScoped(ctx.repos.renders, "render", renderId, projectId);
@@ -573,7 +576,7 @@ export function renderRoutes(ctx: Ctx) {
       // A wait that ends because Scarlet is quitting wasn't one: the tool pauses before it asks again.
       return c.json({ render: await waitForRender(ctx, render, AbortSignal.any([ctx.shutdown, c.req.raw.signal, timeout])), waited: !ctx.shutdown.aborted });
     }
-    if (c.req.query("inspectFile") !== "true" || render.state !== "done") return c.json({ render });
+    if (c.req.query("inspectFile") !== "true" || render.state !== "done" || render.exportOptions?.format === "png") return c.json({ render });
     const file = render.path && await fileInDirectoryAsync(ctx.paths.renders(render.projectId), render.path);
     if (!file) throw notFound("render file");
     const { duration, width, height, fps, bitrate, videoCodec, audioCodec, hasAudio, sampleRate, channels } = await probeMedia(file);

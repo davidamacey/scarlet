@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import { setImmediate as yieldToEditor } from "node:timers/promises";
 import { packedGraphicPath, resolveMediaFileAsync, seekableGraphicsSupported } from "@scarlet/render";
 import type { StorageCacheScope, StorageDisk, StorageProject, StorageSelection, UnusedGraphicFile } from "@scarlet/shared";
-import type { MediaAsset } from "@scarlet/timeline";
+import { EXPORT_EXTENSIONS, type MediaAsset } from "@scarlet/timeline";
 import { engineIsAlive, type Ctx, type ProjectWork } from "../context.js";
 import { OWED_RENDER } from "../dbMigrations.js";
 import { conflict } from "../errors.js";
@@ -169,8 +169,12 @@ export async function missingSource(ctx: Ctx, id: string): Promise<boolean> {
 // a mixed sound or an encoded part of one (`keptParts`), and the loudness measured for the whole video (`resolveLoudness`).
 const segmentName = /^(?:[a-f0-9]{64}\.mp4(?:\.flac-[0-9]+(?:-[0-9]+)?(?:\.section-[a-f0-9]{64})?\.mp4)?|(?:mix|program|part|section)-[a-f0-9]{64}\.m4a|loudness-[a-f0-9]{64}\.json)$/;
 
-// Engine-written completed render outputs inside `renders/`: unique render IDs (`rnd_*.mp4`) or content-keyed `.mp4`s.
-const renderFileName = /^(?:rnd_[A-Za-z0-9]+|[a-f0-9]{64}(?:-(?:mix\d+|pts\d+))*)\.mp4$/;
+// Engine-written completed render outputs inside `renders/`: unique render IDs (`rnd_*.mp4`) or content-keyed `.mp4`s,
+// and exports in the other formats.
+const renderExtensions = [...new Set(Object.values(EXPORT_EXTENSIONS))];
+const renderFileName = new RegExp(`^(?:rnd_[A-Za-z0-9]+|[a-f0-9]{64}(?:-(?:mix\\d+|pts\\d+))*)\\.(?:${renderExtensions.join("|")})$`);
+/** The names a render's file can go by, before it says which. */
+const renderNames = (stem: string) => renderExtensions.map(extension => `${stem}.${extension}`);
 
 // Engine-written playback proxies, source pictures, recordings' decoded sound and chunk/checkpoint folders inside `proxies/`.
 // Never matches `*.part.mp4` / `*.part.mov`.
@@ -192,8 +196,7 @@ function protectedRenderNames(ctx: Ctx, id: string, keepExports = false): Set<st
     stmt => stmt.all(id, keepExports, uploading, id)) as Array<{ id: string; key: string; path: string | null }>;
   const keep = new Set<string>();
   for (const row of rows) {
-    keep.add(`${row.id}.mp4`);
-    keep.add(`${row.key}.mp4`);
+    for (const name of [...renderNames(row.id), ...renderNames(row.key)]) keep.add(name);
     if (row.path) keep.add(basename(row.path));
   }
   return keep;
@@ -712,8 +715,7 @@ function keepCurrentPreviews(ctx: Ctx, projectId: string, heads: ReadonlyArray<s
     const preview = `${row.hdr} ${row.version}`;
     if (seen.has(preview)) continue;
     seen.add(preview);
-    keep.add(`${row.id}.mp4`);
-    keep.add(`${row.key}.mp4`);
+    for (const name of [...renderNames(row.id), ...renderNames(row.key)]) keep.add(name);
     if (row.path) keep.add(basename(row.path));
   }
 }
@@ -731,7 +733,7 @@ function supersededFullPreviewNames(ctx: Ctx, projectId: string, head: string | 
   const keptSuperseded = new Set<string>();
   const candidates = new Set<string>();
   for (const row of rows) {
-    const names = [`${row.id}.mp4`, `${row.key}.mp4`, ...(row.path ? [basename(row.path)] : [])];
+    const names = [...renderNames(row.id), ...renderNames(row.key), ...(row.path ? [basename(row.path)] : [])];
     if (names.some(name => keep.has(name))) continue;
     const file = row.path ? basename(row.path) : `${row.id}.mp4`;
     if (!renderFileName.test(file) || keptSuperseded.has(file)) continue;
@@ -834,7 +836,7 @@ function renderRetention(ctx: Ctx, projectId: string, head: string | null) {
     const isNewest = !newestByQuality.has(row.quality);
     newestByQuality.add(row.quality);
     const maxAge = isNewest ? 7 * DAY : 1 * DAY;
-    for (const candidate of [`${row.id}.mp4`, `${row.key}.mp4`, ...(row.path ? [basename(row.path)] : [])]) {
+    for (const candidate of [...renderNames(row.id), ...renderNames(row.key), ...(row.path ? [basename(row.path)] : [])]) {
       if (!exportRetention.has(candidate)) exportRetention.set(candidate, maxAge);
     }
   }

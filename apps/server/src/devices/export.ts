@@ -1,15 +1,15 @@
 import { constants, existsSync, type BigIntStats } from "node:fs";
 import { copyFile, lstat, open, unlink, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, extname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileInDirectoryAsync } from "@scarlet/render";
 import type { Render } from "@scarlet/shared";
-import { handoffFileNames } from "@scarlet/timeline";
+import { EXPORT_EXTENSIONS, handoffFileNames } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { HttpError, notFound } from "../errors.js";
-import { serveOpenVideo } from "../files.js";
+import { contentTypeFor, serveOpenVideo } from "../files.js";
 import { mapPer } from "../util.js";
 import { isOutOfDiskError } from "../services/diskSpace.js";
 import { shortFileName } from "../services/fileName.js";
@@ -19,6 +19,7 @@ import { Id } from "./files.js";
 
 type Saved = { path: string; downloadId?: string };
 const hostExportMap = mapPer<Ctx, string, Promise<Saved>>();
+const exportName = new RegExp(`\\.(?:${[...new Set(Object.values(EXPORT_EXTENSIONS))].join("|")})$`, "i");
 const readFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
 /** The folders exports go in: the system's own Movies or Videos folder, then the one in the home folder used before it was known. */
@@ -62,7 +63,7 @@ function savedExport(ctx: Ctx, peer: string, owner: string) {
 /** Only the computer that requested this export may read the original published file. */
 export async function downloadHostExport(ctx: Ctx, peer: string, owner: string, req: Request): Promise<Response> {
   const saved = savedExport(ctx, peer, owner);
-  if (!saved || !/^[^/\\:]+\.mp4$/i.test(saved.name)) throw notFound("Exported video");
+  if (!saved || /[/\\:]/.test(saved.name) || !exportName.test(saved.name)) throw notFound("Exported video");
   const path = await findSaved(ctx, saved);
   if (!path) throw notFound("Exported video");
   let file: FileHandle | undefined;
@@ -70,7 +71,7 @@ export async function downloadHostExport(ctx: Ctx, peer: string, owner: string, 
     file = await open(path, readFlags);
     const info = await file.stat({ bigint: true });
     if (!isSaved(info, saved.stamp)) throw notFound("Exported video");
-    return serveOpenVideo(req, file, Number(info.size));
+    return serveOpenVideo(req, file, Number(info.size), contentTypeFor(saved.name));
   } catch {
     await file?.close().catch(() => {});
     throw notFound("Exported video");
@@ -101,8 +102,9 @@ export async function saveOnDevice(ctx: Ctx, peer: string, input: unknown): Prom
     const source = await fileInDirectoryAsync(ctx.paths.renders(render.projectId), render.path!);
     if (!source) throw notFound("Rendered video");
     const folder = await makeFolder(await exportFolders(ctx));
-    const asked = basename(render.export!.name).replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/\.mp4$/i, "");
-    const short = shortFileName(asked + ".mp4").slice(0, -4) || "Scarlet";
+    const asked = basename(render.export!.name).replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(exportName, "");
+    const extension = extname(render.path!);
+    const short = shortFileName(asked + extension).slice(0, -extension.length) || "Scarlet";
     // Windows opens no file named after one of its devices, such as CON or AUX, whatever its ending.
     const name = process.platform === "win32" ? handoffFileNames([short])[0]! : short;
     const partial = join(folder, "." + randomUUID() + ".partial");
@@ -113,7 +115,7 @@ export async function saveOnDevice(ctx: Ctx, peer: string, input: unknown): Prom
       const original = await lstat(partial, { bigint: true });
       if (!original.isFile() || original.nlink !== 1n) throw notFound("Exported video");
       for (let n = 1; ; n++) {
-        const path = join(folder, name + (n === 1 ? "" : " (" + n + ")") + ".mp4");
+        const path = join(folder, name + (n === 1 ? "" : " (" + n + ")") + extension);
         const published = await publish(partial, path);
         if (!published) continue;
         staged = false;

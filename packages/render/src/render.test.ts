@@ -184,6 +184,16 @@ function fixture(): { project: Project; timeline: Timeline } {
   return { project, timeline };
 }
 
+it("writes a 29.97 edit's frame rate as 30000/1001", async () => {
+  const { project, timeline } = fixture();
+  project.settings.fps = 30000 / 1001;
+  timeline.tracks = [{ ...timeline.tracks[0]!, clips: [makeMediaClip("m1", 0, 1, 0)] }];
+  const output = path.join(dir, "ntsc.mp4");
+  await renderRange(project, timeline, { start: 0, end: 1 }, output, { mediaRoot: dir, quality: "delivery", hwaccel: "none" });
+  const { stdout } = await runCapture(resolveFfprobe(), ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=r_frame_rate,avg_frame_rate", "-of", "json", output]);
+  expect(JSON.parse(stdout.toString()).streams[0]).toEqual({ r_frame_rate: "30000/1001", avg_frame_rate: "30000/1001" });
+});
+
 async function probeOut(file: string) {
   const p = await probeMedia(file);
   return { duration: p.duration, width: p.width, height: p.height, hasAudio: p.hasAudio, fps: p.fps };

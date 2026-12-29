@@ -584,6 +584,10 @@ export function computeRenderContentKey(
     material.push(pictureInputs);
     if (local) material.push(input.version, luts);
     if (captions) material.push(captions);
+    // A delivered file carries the chapter markers, which change none of its picture or sound.
+    const chapters = input.quality === "delivery" && previousRevision === undefined
+      ? entry.timeline.markers.filter(marker => marker.kind === "chapter") : [];
+    if (chapters.length) material.push({ chapters: chapters.map(marker => [marker.time, marker.text]) });
     // A loudness on the whole mix became one gain measured over the whole video: the program mixed with it as it was,
     // changing over the video, isn't reused (`resolveLoudness`).
     if (masterSoundEffects(timeline).some(effect => effect.type === "loudnorm")) material.push({ programAudio: 2 });

@@ -1436,3 +1436,48 @@ it("pins active preview reads and reuses an idle slot when more versions arrive"
   const expected = packets(Buffer.from(await next.arrayBuffer()));
   for (const active of open) expect(packets(Buffer.from(await active.arrayBuffer()))).toEqual(expected);
 });
+
+/** A 320x180 project of one second of real footage, with a chapter marker. */
+function footage() {
+  const { ctx } = workspace;
+  const small = ctx.repos.projects.insert(createProject("Exports", { width: 320, height: 180, fps: 30, aspect: "custom" }));
+  mkdirSync(ctx.paths.media(small.id), { recursive: true });
+  execFileSync(FFMPEG, ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=1",
+    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+    "-y", join(ctx.paths.media(small.id), "camera.mp4")]);
+  ctx.repos.projects.putMedia(small.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4", duration: 1, fps: 30, width: 320, height: 180, hasAudio: true }, "ready");
+  const timeline = timelineFromKeepRanges(small.id, "camera", [{ start: 0, end: 1 }]);
+  timeline.markers = [{ id: "mk1", time: 0, text: "Opening", kind: "chapter", resolved: false }];
+  return { project: small, version: storeVersion(ctx, small.id, timeline, { parent: null }).version };
+}
+const headers = () => ({ Authorization: `Bearer ${accessToken(workspace.ctx)}`, "Content-Type": "application/json" });
+
+it("exports the asked format with the timeline's chapters, and refuses options the format doesn't take", async () => {
+  const { project: small, version } = footage();
+  const post = (exportOptions: object) => workspace.app.request(`/api/projects/${small.id}/renders`, {
+    method: "POST", headers: headers(), body: JSON.stringify({ kind: "export", quality: "delivery", version, exportOptions }),
+  });
+  for (const refused of [{ format: "prores422", crf: 20 }, { format: "h264", crf: 60 }, { crf: 20, videoBitrateKbps: 2000 }, { format: "wav", fps: 30 }, { format: "avi" }]) {
+    expect((await post(refused)).status, JSON.stringify(refused)).toBe(400);
+  }
+  const response = await post({ format: "prores422" });
+  expect(response.status).toBe(201);
+  const { render: queued } = await response.json() as { render: Render };
+  await settle();
+  const { body } = await read(`/renders/${queued.id}`);
+  expect(body.render).toMatchObject({ state: "done", path: `${queued.id}.mov`, exportOptions: { format: "prores422" } });
+  const file = join(workspace.ctx.paths.renders(small.id), body.render.path!);
+  const probed = JSON.parse(execFileSync(resolveFfprobe(), ["-v", "error", "-show_chapters", "-show_entries", "stream=codec_name", "-of", "json", file]).toString()) as
+    { streams: { codec_name: string }[]; chapters: { tags: { title: string } }[] };
+  expect(probed.streams.map(s => s.codec_name)).toEqual(expect.arrayContaining(["prores", "pcm_s24le"]));
+  expect(probed.chapters.map(c => c.tags.title)).toEqual(["Opening"]);
+});
+
+it("serves a full-size PNG still of one frame", async () => {
+  const { project: small, version } = footage();
+  const response = await workspace.app.request(`/api/projects/${small.id}/versions/${version}/frame?frame=12&w=full`, { headers: headers() });
+  expect(response.status).toBe(200);
+  expect(response.headers.get("Content-Type")).toBe("image/png");
+  const png = Buffer.from(await response.arrayBuffer());
+  expect([png.subarray(1, 4).toString(), png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual(["PNG", 320, 180]);
+});
