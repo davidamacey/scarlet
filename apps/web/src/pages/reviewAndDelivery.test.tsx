@@ -1680,7 +1680,7 @@ it("offers processed WAV files only in the Timeline tab’s folded audio options
   expect(audio()?.checked).toBe(true);
   expect(container.textContent).toContain("WAV");
   await click(exportButton()!);
-  expect(handoff).toHaveBeenCalledExactlyOnceWith(PRJ, data.project.head, "/Exports/Interview", true, expect.any(AbortSignal));
+  expect(handoff).toHaveBeenCalledExactlyOnceWith(PRJ, data.project.head, "/Exports/Interview", true, expect.any(AbortSignal), data.project.branch);
 });
 
 it("leaves audio options out of a silent timeline", async () => {
@@ -1734,7 +1734,7 @@ it("offers a folder for another app under Timeline, saying what it holds and wha
   expect(container.textContent).toContain("FCPXML · Premiere XML · OTIO");
   await click(exportButton()!);
   expect(choose).toHaveBeenCalledExactlyOnceWith(data.project.name);
-  expect(handoff).toHaveBeenCalledExactlyOnceWith(PRJ, data.project.head, "/Users/me/Exports/Interview");
+  expect(handoff).toHaveBeenCalledExactlyOnceWith(PRJ, data.project.head, "/Users/me/Exports/Interview", undefined, undefined, data.project.branch);
   expect(save).toHaveBeenCalledExactlyOnceWith(7, [{ path: "Interview.fcpxml", text: "<fcpxml/>" }]);
   expect(container.textContent).toContain("Interview");
   expect(buttonByText("Show in folder")).toBeTruthy();

@@ -115,11 +115,12 @@ it("says before rendering that the chosen drive has no room for the video, and e
   }
 });
 
-it("saves a timeline file straight from the engine, with no render", async () => {
+it("saves a timeline file straight from the engine, with no render, titled for its mix", async () => {
   vi.mocked(desktop.chooseVideoExport).mockResolvedValue({ ticket: 12, path: "/Users/me/cut.otio" });
+  project.project.branch = "9:16";
   await exportFile(project, { name: "cut.otio", format: "otio", video: { kind: "export", quality: "delivery" } });
   expect(asked.request).not.toHaveBeenCalled();
-  expect(asked.save).toHaveBeenCalledExactlyOnceWith(12, api.otioUrl(PRJ, project.project.head!));
+  expect(asked.save).toHaveBeenCalledExactlyOnceWith(12, api.otioUrl(PRJ, project.project.head!, "9:16"));
   expect(asked.checkpoint.mock.calls).toEqual([
     [{ event: "export.started", route: "otio" }], [{ event: "export.saved", route: "otio" }],
   ]);
@@ -188,12 +189,13 @@ it("doesn't count the folder for another app as the video's export", async () =>
 
 it("saves a folder for another app: asks the engine what goes in it, linked where it will be, and has the app write it", async () => {
   vi.mocked(desktop.chooseVideoExport).mockResolvedValue({ ticket: 14, path: "/Users/me/Exports/Interview" });
+  project.project.branch = "9:16";
   const files = [{ path: "Interview.fcpxml", text: "<fcpxml/>" }, { path: "Media/cam.mov", source: "/lib/cam.mov", size: 3 }];
   const handoff = vi.spyOn(api, "handoff").mockResolvedValue({ files, mediaBytes: 3 });
   const write = vi.spyOn(desktop, "finishFolderExport").mockResolvedValue("/Users/me/Exports/Interview");
   await exportFile(project, { name: "Interview", format: "folder", video: { kind: "export", quality: "delivery" } });
   expect(asked.request).not.toHaveBeenCalled();
-  expect(handoff).toHaveBeenCalledExactlyOnceWith(PRJ, project.project.head!, "/Users/me/Exports/Interview");
+  expect(handoff).toHaveBeenCalledExactlyOnceWith(PRJ, project.project.head!, "/Users/me/Exports/Interview", undefined, undefined, "9:16");
   expect(write).toHaveBeenCalledExactlyOnceWith(14, files);
   expect(job()).toMatchObject({ phase: "done", path: "/Users/me/Exports/Interview" });
   expect(useUiStore.getState().exportNotice).toEqual({ projectId: PRJ, context: fullRenderContext(project.project), path: "/Users/me/Exports/Interview", format: "folder" });

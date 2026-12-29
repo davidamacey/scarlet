@@ -410,6 +410,22 @@ describe("MCP file tools", () => {
     }
   });
 
+  it("titles an exported OTIO file after the mix the session works on", async () => {
+    const c = await connect(undefined, undefined, undefined, undefined, "codex");
+    mock.state.project.branch = "9:16";
+    let made: string | undefined;
+    try {
+      const exported = await c.callTool({ name: "export_otio", arguments: { version: "v1" } }) as CallToolResult;
+      expect(exported.isError, textOf(exported)).toBeFalsy();
+      made = dirname(dirname(JSON.parse(textOf(exported).split("\n\n").at(-1)!).path as string));
+      expect(mock.requests.findLast(r => r.path.endsWith("/export.otio"))?.query.get("branch")).toBe("9:16");
+    } finally {
+      delete mock.state.project.branch;
+      await c.close();
+      if (made) await rm(made, { recursive: true, force: true });
+    }
+  });
+
   it("removes the temporary folder it made for files when the session closes, keeping only what it exported for the editor, and never a folder it was given", async () => {
     // An export is handed to the editor by its path, to import in Resolve: it outlasts the session that wrote it.
     const c = await connect(undefined, undefined, undefined, undefined, "codex");

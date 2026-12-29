@@ -659,7 +659,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     registerExportAndTaskTools({
       standalone: allowProjectSwitch,
       tool, client, projectId, taskId: ctx.taskId, startedAt, task: ctx.task,
-      agent: ctx.agent, getHeader: session.getHeader, artifactDir, postEvent, taskModels: ctx.taskModels, waitLeft, skillVersions,
+      agent: ctx.agent, getProject: session.getProject, artifactDir, postEvent, taskModels: ctx.taskModels, waitLeft, skillVersions,
       exported: path => { if (!ctx.workDir) keptExports.add(path); },
     });
 
