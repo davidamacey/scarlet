@@ -90,6 +90,28 @@ export type ClipMask = z.infer<typeof ClipMask>;
 export const MaskKeyframePatch = ClipMask.omit({ shape: true, invert: true }).partial();
 export type MaskKeyframePatch = z.infer<typeof MaskKeyframePatch>;
 
+/**
+ * A moving mask that follows a subject through the clip's file, such as one an AI model made: a grey video, white where
+ * the subject is, of the picture as it is displayed (after rotation, before the clip's crop). Its times are the file's,
+ * so a trim, a slip, a speed or a reverse leaves it on the subject. It belongs to that one file: `updateClip` with
+ * another `mediaId` and no `subjectMask` takes it off.
+ */
+export const SubjectMask = z.object({
+  /** The mask video, an item of the project's media. */
+  mediaId: Id,
+  /** The second of the clip's file that the mask's first frame sits at. Below 0 when the file is a copy of a later part of the one the mask was made from. */
+  sourceStart: z.number().finite(),
+  /** `cutout` shows the subject alone; `effects` keeps the whole picture and limits the clip's picture effects to the subject. */
+  use: z.enum(["cutout", "effects"]).default("cutout"),
+  /** Everything but the subject instead. */
+  invert: z.boolean().default(false),
+  /** Soft edge width as a fraction of the picture's shorter side (0 = as the mask is). */
+  feather: z.number().finite().min(0).max(0.1).default(0),
+  /** Moves the edge outward, or inward when negative, as a fraction of the picture's shorter side. */
+  grow: z.number().finite().min(-0.05).max(0.05).default(0),
+});
+export type SubjectMask = z.infer<typeof SubjectMask>;
+
 /** A keyframed transform and/or mask: value at `time` (timeline seconds, relative to clip start). */
 export const TransformKeyframe = z.object({
   /** A preceding keyframe can land before zero after a trim; keep its easing curve intact. */
@@ -260,6 +282,7 @@ export const MediaClip = ClipBase.extend({
   freezeFrame: z.boolean().optional(),
   transform: Transform.optional(),
   mask: ClipMask.optional(),
+  subjectMask: SubjectMask.optional(),
   keyframes: z.array(TransformKeyframe).optional(),
   opacity: z.number().min(0).max(1).default(1),
   /** The opacity moving over the clip, such as a picture fading halfway in. */
