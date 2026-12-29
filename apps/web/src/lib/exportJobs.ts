@@ -99,6 +99,9 @@ export function videoExports(state: ExportState | undefined): SavedFile[] {
   return last ? [last, ...last.others ?? []] : [];
 }
 
+/** The mix a timeline file is exported for, which titles it: several mixes can share the version it is of. */
+const mixOf = (data?: ProjectData) => data?.project.branch;
+
 /** What a saved video is of. */
 type Subject = Pick<SavedFile, "context" | "mix" | "part">;
 
@@ -424,8 +427,8 @@ async function run(projectId: string, file: ExportFile, context: string, version
       update({ phase: file.includeProcessedAudio ? "rendering" : "saving", remainingSeconds: undefined });
       // The timeline files link the copies where the folder will be, so the engine is told where that is.
       const { files, staging } = file.includeProcessedAudio
-        ? await engine().handoff(projectId, version, path!, true, wait.signal)
-        : await engine().handoff(projectId, version, path!);
+        ? await engine().handoff(projectId, version, path!, true, wait.signal, mixOf(project))
+        : await engine().handoff(projectId, version, path!, undefined, undefined, mixOf(project));
       handoffStaging = staging;
       if (cancelled) return;
       if (file.includeProcessedAudio) update({ phase: "saving" });
@@ -442,7 +445,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
       }
     };
     if (file.format === "otio") {
-      url = () => engine().otioUrl(projectId, version);
+      url = () => engine().otioUrl(projectId, version, mixOf(project));
     } else if (file.format === "srt" || file.format === "vtt") {
       const captions = {
         ...(file.trackId ? { trackId: file.trackId } : {}),

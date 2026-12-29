@@ -361,7 +361,11 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
       if (t.type !== "dissolve") premiere = true;
     }
     for (const effect of clip.effects.filter(e => e.enabled !== false)) {
-      losses.push({ at: clip.timelineIn, what: `${EFFECT_NAMES[effect.type] ?? effect.type} on “${name}”` });
+      const moving = Object.keys(effect.keyframes ?? {}).length ? " and its keyframes" : "";
+      losses.push({ at: clip.timelineIn, what: `${EFFECT_NAMES[effect.type] ?? effect.type}${moving} on “${name}”` });
+    }
+    if (clip.opacityKeyframes?.length) {
+      losses.push({ at: clip.timelineIn, what: `Opacity keyframes on “${name}” in the OTIO file (other apps play it at one opacity; Scarlet reads them back)` });
     }
     if (clip.transform && (clip.transform.cropLeft || clip.transform.cropRight || clip.transform.cropTop || clip.transform.cropBottom)) {
       losses.push({ at: clip.timelineIn, what: `Crop on “${name}” in Premiere` });
@@ -395,6 +399,7 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
       if (clip.blendMode && clip.blendMode !== "normal") losses.push({ at: clip.timelineIn, what: `${clip.blendMode} blend mode on a color card` });
       if (clip.transform?.borderWidth) losses.push({ at: clip.timelineIn, what: "Layer border on a color card" });
       if (clip.transform?.shadow) losses.push({ at: clip.timelineIn, what: "Drop shadow on a color card" });
+      if (clip.opacityKeyframes?.length) losses.push({ at: clip.timelineIn, what: "Opacity keyframes on a color card in the OTIO file (other apps play it at one opacity; Scarlet reads them back)" });
     }
   }
   if (directions) losses.push({ what: "Which way a push, slide or wipe moves: set it on the join" });

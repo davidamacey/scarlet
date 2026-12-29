@@ -20,6 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   asHeard,
+  hasEffectKeys,
   mediaSourceWindow,
   pictureOrder,
   parseColor,
@@ -652,11 +653,14 @@ async function writeFilterGraph(
     // both round down, so supply one extra tick and let the overlay window own the cut.
     // Explicit freezes and stills keep their normal duration unless they would stop short.
     const loopTrim = heldStatic || short ? `trim=end_frame=${Math.ceil(p.vis * fps) + 1}` : `trim=duration=${fnum(p.vis)}`;
+    // Effects whose settings move run on every picture, after it is on the clip's clock.
+    const keyed = hasEffectKeys(clipEffects);
+    const repeatFirst = ["loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`];
     if (smooth && (still || freeze)) {
       // Static image or freeze frame: prepare frame 0 once (toneMap, effects, crop, pre-scale, pad).
       // When neither transform nor mask animates, finish the static transform and mask on frame 0
       // before looping so perspective and mask run once instead of on every output frame.
-      const staticStill = !isAnimatedTransform(tf);
+      const staticStill = !isAnimatedTransform(tf) && !keyed;
       const stages = smoothTransformStages(tf, W, H, {
         tenBit,
         fps,
@@ -667,16 +671,16 @@ async function writeFilterGraph(
         singleFrame: opts.singleFrame || staticStill,
         nextName: () => `tf${labelN++}`,
       });
+      const clipClock = [...repeatFirst, loopTrim, `setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`];
       chain.push("trim=end_frame=1");
       chain.push(...colors, ...toneMap);
+      if (keyed) chain.push(...clipClock);
       chain.push(...pictureFilters, ...stillLook);
       // A still's pixel-aspect tag is ignored as image viewers do, so the fit and the cover check agree.
       if (still) chain.push("setsar=1");
       chain.push(...stages.prepare);
       if (staticStill) chain.push(...stages.animate);
-      chain.push("loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`);
-      chain.push(loopTrim);
-      chain.push(`setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`);
+      if (!keyed) chain.push(...clipClock);
       if (!staticStill) chain.push(...stages.animate);
     } else if (smooth) {
       // Video clip with animated zoom/pan: normalize to project frame rate before `perspective` so `on` advances
@@ -716,22 +720,21 @@ async function writeFilterGraph(
       // Freeze frame without animated zoom: process frame 0 once, then repeat for the clip's visible duration.
       chain.push("trim=end_frame=1");
       chain.push(...colors, ...toneMap);
-      chain.push(...pictureFilters, ...stillLook);
+      if (!keyed) chain.push(...pictureFilters, ...stillLook);
       // As for a photo, fit the held frame once. Fades and transitions still run on the clip's clock below.
-      const fittedOnce = (opaque || Boolean(heldStatic)) && !tf.base.shadow && !tf.base.borderWidth && !tf.mask && !isAnimatedTransform(tf);
+      const fittedOnce = !keyed && (opaque || Boolean(heldStatic)) && !tf.base.shadow && !tf.base.borderWidth && !tf.mask && !isAnimatedTransform(tf);
       const fit = transformChain(tf, W, H, { tenBit, opaque, singleFrame: opts.singleFrame || fittedOnce, name: () => `round${labelN++}`, old }, frameAspect);
       if (fittedOnce) chain.push(...fit);
-      if (!opts.singleFrame) {
-        chain.push("loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`, loopTrim);
-      }
+      if (!opts.singleFrame) chain.push(...repeatFirst, loopTrim);
       chain.push(`setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`);
+      if (keyed) chain.push(...pictureFilters, ...stillLook);
       if (!fittedOnce) chain.push(...fit);
     } else {
       // Filter and fit a stationary photo once. Fades still run on the clock below. Keep shadows on
       // every frame because FFmpeg can draw them differently on a layer with see-through edges.
       const fittedOnce = held && !cudaScale && !reversed && !ramped && sharedStart === undefined && !tf.mask && !tf.base.shadow &&
         !isAnimatedTransform(tf) && staticOnStill(clipEffects);
-      const repeat = ["loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`];
+      const repeat = repeatFirst;
       // Repeat the first picture on the clock the image demuxer's loop gives a still: one tick a frame.
       if (held && !fittedOnce) chain.push(...colors, ...repeat);
       // Download only the preview-sized picture for the CPU compositor.

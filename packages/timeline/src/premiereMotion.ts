@@ -2,6 +2,7 @@
 import { eased } from "./easing.js";
 import type { ExactRate, HandoffSource } from "./handoff.js";
 import { firstIndexBy } from "./intervals.js";
+import { opacityAt, opacityLines } from "./keyedValues.js";
 import type { Project } from "./projectSchema.js";
 import { clipDuration } from "./time.js";
 import type { ColorClip, MediaClip, Transform, TransformKeyframe } from "./timelineSchema.js";
@@ -87,10 +88,13 @@ function opacitySamples(clip: MediaClip | ColorClip, fps: number, span: number) 
   const fadeFrames = (seconds: number) => seconds > 0 ? Math.max(1, Math.round(seconds * fps)) : 0;
   const fadeIn = clip.kind === "media" ? fadeFrames(clip.videoFadeIn) : 0;
   const fadeOut = clip.kind === "media" ? fadeFrames(clip.videoFadeOut) : 0;
-  if (alpha === 1 && !fadeIn && !fadeOut) return [];
+  // Keyframes move it in straight lines between frames, as Premiere draws it between keys.
+  const keyed = { opacity: 1, opacityKeyframes: clip.opacityKeyframes };
+  const moves = opacityLines(keyed, span / fps, 1 / fps).map(point => Math.min(span, Math.max(0, Math.round(point.time * fps))));
+  if (alpha === 1 && !fadeIn && !fadeOut && !moves.length) return [];
   const fade = premiereFade(span, fadeIn, fadeOut);
-  return [...fade.frames].sort((a, b) => a - b).map(frame => ({
-    frame, value: numberText(100 * alpha * fade.at(frame), 0, 100),
+  return [...new Set([...fade.frames, ...moves])].sort((a, b) => a - b).map(frame => ({
+    frame, value: numberText(100 * alpha * opacityAt(keyed, frame / fps) * fade.at(frame), 0, 100),
   }));
 }
 

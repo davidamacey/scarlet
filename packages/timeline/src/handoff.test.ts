@@ -872,3 +872,38 @@ describe("reverse and speed ramps", () => {
       .toEqual(["Speed ramp on “cam.mov” in the OTIO file (it plays at one average speed there)"]);
   });
 });
+
+describe("opacity keyframes in the timeline files", () => {
+  /** A camera clip on top, half see-through, fading in over its first 2 s with keyframes and dipping to 0 at 3 s with a hold. */
+  function keyed() {
+    const project = createProject("Interview", { fps: 30 });
+    project.media.push({ id: "cam", kind: "video", name: "cam.mov", path: "cam.mov", duration: 600, fps: 30, hasAudio: true });
+    const tl: Timeline = emptyTimeline(project.id);
+    tl.tracks[0]!.clips = [makeMediaClip("cam", 10, 14, 0, { volume: 0, opacity: 0.5, opacityKeyframes: [
+      { time: 0, opacity: 0, ease: "linear" }, { time: 2, opacity: 1, ease: "hold" }, { time: 3, opacity: 0, ease: "linear" },
+    ] })];
+    return { project, tl, sources: new Map([["cam", source({ rate: { num: 30, den: 1 } })]]) };
+  }
+
+  it("move the Final Cut clip's blend amount as Scarlet plays it", () => {
+    const { project, tl, sources } = keyed();
+    const xml = toFcpxml(project, tl, sources);
+    const blend = /<adjust-blend amount="([\d.]+)">([\s\S]*?)<\/adjust-blend>/.exec(xml)!;
+    expect(blend[1]).toBe("0");
+    const start = time(/<asset-clip [^>]*start="([^"]+)"/.exec(xml)![1]!);
+    const keys = [...blend[2]!.matchAll(/<keyframe time="([^"]+)" value="([\d.]+)"/g)].map(m => [Math.round((time(m[1]!) - start) * 30), Number(m[2])]);
+    expect(keys).toEqual([[0, 0], [60, 0.5], [89, 0.5], [90, 0], [120, 0]]);
+  });
+
+  it("move the Premiere clip's opacity, and the OTIO file keeps them in Scarlet's own notes", () => {
+    const { project, tl, sources } = keyed();
+    const xml = toPremiereXml(project, tl, sources);
+    const opacity = xml.split("<parameterid>opacity</parameterid>")[1]!.split("</parameter>")[0]!;
+    expect([...opacity.matchAll(/<when>(\d+)<\/when><value>([\d.]+)<\/value>/g)].map(m => [Number(m[1]), Number(m[2])]))
+      .toEqual([[300, 0], [360, 50], [389, 50], [390, 0], [420, 0]]);
+    const otio = toOtio(project, tl, { sources }) as { tracks: { children: Array<{ children: Array<{ metadata: { scarlet: Record<string, unknown> } }> }> } };
+    expect(otio.tracks.children[0]!.children[0]!.metadata.scarlet.opacityKeyframes).toEqual(tl.tracks[0]!.clips[0]!.kind === "media" && tl.tracks[0]!.clips[0]!.opacityKeyframes);
+    expect(handoffLosses(project, tl, sources).map(l => l.what))
+      .toContain("Opacity keyframes on “cam.mov” in the OTIO file (other apps play it at one opacity; Scarlet reads them back)");
+  });
+});

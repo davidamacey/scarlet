@@ -4,6 +4,7 @@ import { applyOps, type TimelineOp } from "./ops.js";
 import type { TimeRange } from "./schemaBase.js";
 import { splitJoinOps } from "./splitJoin.js";
 import { clipDuration, clipEnd, sourceAt, sourceToTimeline, timelineDuration } from "./time.js";
+import { effectsFromStart } from "./keyedValues.js";
 import type { Clip, MediaClip, Timeline, Track, TransformKeyframe } from "./timelineSchema.js";
 
 /** Everything about a media clip except its placement, source slice, and edge fades (matches `putBack.ts`). */
@@ -632,6 +633,7 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
         ...(clip.opacityKeyframes?.length && Math.abs(clipDeltaStart) > EPS && {
           opacityKeyframes: clip.opacityKeyframes.map(k => ({ ...k, time: k.time - clipDeltaStart })),
         }),
+        ...(clip.effects?.some(e => e.keyframes) && Math.abs(clipDeltaStart) > EPS && { effects: effectsFromStart(clip.effects, clipDeltaStart) }),
         ...(clip.speedKeyframes?.length && Math.abs(clipDeltaStart) > EPS && {
           speedKeyframes: clip.speedKeyframes.map(k => ({ ...k, time: k.time - clipDeltaStart })),
         }),
@@ -699,6 +701,7 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
             ...(next.keyframes?.length && { keyframes: next.keyframes.map(k => ({ ...k, time: k.time + shiftNext })) }),
             ...(next.volumeKeyframes?.length && { volumeKeyframes: next.volumeKeyframes.map(k => ({ ...k, time: k.time + shiftNext })) }),
             ...(next.opacityKeyframes?.length && { opacityKeyframes: next.opacityKeyframes.map(k => ({ ...k, time: k.time + shiftNext })) }),
+            ...(next.effects?.some(e => e.keyframes) && { effects: effectsFromStart(next.effects, -shiftNext) }),
           },
         },
       );
@@ -768,6 +771,7 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
           ...(next.keyframes?.length && Math.abs(nextDelta) > EPS && { keyframes: next.keyframes.map(k => ({ ...k, time: k.time - nextDelta })) }),
           ...(next.volumeKeyframes?.length && Math.abs(nextDelta) > EPS && { volumeKeyframes: next.volumeKeyframes.map(k => ({ ...k, time: k.time - nextDelta })) }),
           ...(next.opacityKeyframes?.length && Math.abs(nextDelta) > EPS && { opacityKeyframes: next.opacityKeyframes.map(k => ({ ...k, time: k.time - nextDelta })) }),
+          ...(next.effects?.some(e => e.keyframes) && Math.abs(nextDelta) > EPS && { effects: effectsFromStart(next.effects, nextDelta) }),
         },
       },
     );

@@ -90,6 +90,9 @@ function indexedLayers(timeline: Timeline) {
           ...(rest.volumeKeyframes?.length && { volumeKeyframes: onSource(rest.volumeKeyframes) }),
           ...(rest.speedKeyframes?.length && { speedKeyframes: onSource(rest.speedKeyframes) }),
           ...(rest.opacityKeyframes?.length && { opacityKeyframes: onSource(rest.opacityKeyframes) }),
+          ...(rest.effects?.some(e => e.keyframes) && { effects: rest.effects.map(e => !e.keyframes ? e : {
+            ...e, keyframes: Object.fromEntries(Object.entries(e.keyframes).map(([param, keys]) => [param, onSource(keys)])),
+          }) }),
           ...(trackEffects && { trackEffects }),
         });
       } else if (c.kind === "caption") {

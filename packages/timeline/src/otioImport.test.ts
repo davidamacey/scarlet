@@ -313,6 +313,26 @@ describe("fromOtio", () => {
     expect(back.markers[0]!.time).toBeCloseTo(7, 5);
   });
 
+  it("keeps opacity and effect keyframes on their moments when another app trims a clip's head", () => {
+    const { project, tl } = setup();
+    const keyed = applyOps(tl, [{ op: "updateClip", clipId: "point", patch: {
+      opacityKeyframes: [{ time: 2, opacity: 0, ease: "linear" }, { time: 4, opacity: 1, ease: "linear" }],
+      effects: [{ type: "brightness", params: {}, enabled: true, keyframes: { value: [{ time: 3, value: 0.2, ease: "linear" }] } }],
+    } }]);
+    const otio = stripScarlet(toOtio(project, keyed, { mediaRoot: "C:/scarlet/media" }) as Json);
+    // In Resolve: take 1 s (30 frames) off the start of "Point one", leaving it where it was on the timeline.
+    const point = otio.tracks.children[0].children[1];
+    point.source_range.start_time.value += 30;
+    point.source_range.duration.value -= 30;
+    otio.tracks.children[0].children.splice(1, 0, { OTIO_SCHEMA: "Gap.1", source_range: { OTIO_SCHEMA: "TimeRange.1",
+      start_time: { OTIO_SCHEMA: "RationalTime.1", value: 0, rate: 30 }, duration: { OTIO_SCHEMA: "RationalTime.1", value: 30, rate: 30 } } });
+    const back = fromOtio(otio, project, keyed);
+    const clip = back.tracks.find((t) => t.id === "v1")!.clips.find(c => c.id === "point") as MediaClip;
+    expect(clip.sourceIn).toBeCloseTo(11, 5);
+    expect(clip.opacityKeyframes?.map(k => k.time)).toEqual([1, 3]);
+    expect(clip.effects[0]!.keyframes?.value?.map(k => k.time)).toEqual([2]);
+  });
+
   it("drops Resolve's linked audio twins of video clips", () => {
     const { project, tl } = setup();
     const otio = toOtio(project, tl, { mediaRoot: "C:/media" }) as Json;

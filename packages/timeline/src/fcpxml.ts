@@ -15,6 +15,7 @@ import type { Project } from "./projectSchema.js";
 import { clipEnd } from "./time.js";
 import { transitionKindLabel } from "./transitions.js";
 import { levelLines } from "./volume.js";
+import { opacityLines } from "./keyedValues.js";
 
 // ---------------------------------------------------------------------------
 // Rational seconds
@@ -352,9 +353,15 @@ export function toFcpxml(project: Project, timeline: Timeline, sources: Map<stri
     }
     const opacity = clip.opacity ?? 1;
     const fadeIn = clip.kind === "media" ? clip.videoFadeIn : 0, fadeOut = clip.kind === "media" ? clip.videoFadeOut : 0;
-    if (opacity < 1 || fadeIn > 0 || fadeOut > 0) {
-      const blend = el("adjust-blend", { amount: num(opacity) });
-      if (fadeIn > 0 || fadeOut > 0) {
+    // Keyframes move the amount in straight lines, with the fades on them, as Final Cut draws it between keys.
+    const lines = opacityLines(clip, seconds(duration), rate.den / rate.num);
+    if (opacity < 1 || fadeIn > 0 || fadeOut > 0 || lines.length) {
+      const blend = el("adjust-blend", { amount: num(lines[0]?.opacity ?? opacity) });
+      if (lines.length) {
+        // Two points that land on one frame are one key: the later, as Scarlet plays it from that frame.
+        const keys = new Map(lines.map(point => [fmt(add(localStart, secondsQ(point.time, rate))), point.opacity]));
+        blend.add(el("param", { name: "amount" }, [el("keyframeAnimation", {}, [...keys].map(([time, value]) => el("keyframe", { time, value: num(value) })))]));
+      } else if (fadeIn > 0 || fadeOut > 0) {
         const end = add(localStart, duration);
         const keys: Node[] = [];
         if (fadeIn > 0) {

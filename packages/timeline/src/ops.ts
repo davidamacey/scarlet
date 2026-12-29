@@ -4,11 +4,12 @@
  */
 import { z } from "zod/v3";
 import { Seconds, Id, RenderColor } from "./schemaBase.js";
-import { duplicateClipId, WritableTimeline, Clip, Effect, Marker, Track, Timeline, CaptionStyle } from "./timelineSchema.js";
+import { duplicateClipId, WritableTimeline, Clip, SharedEffect, Marker, Track, Timeline, CaptionStyle } from "./timelineSchema.js";
 import type { CaptionClip, CaptionWord, ColorClip, MediaClip } from "./timelineSchema.js";
 import { captionTextFor, isBlankCaption } from "./captions.js";
 import { newId, sameJson } from "./ids.js";
 import { firstIndexBy } from "./intervals.js";
+import { effectsFromStart } from "./keyedValues.js";
 import { clipEnd, descendingCuts, findClipLocation, pictureOrder, sourceAt } from "./time.js";
 import { applyEditOp } from "./trimOps.js";
 import { brokenLock, lockedTracks } from "./trackMix.js";
@@ -119,7 +120,7 @@ export const SetTimelineOp = z.object({
     name: z.string().optional(),
     background: RenderColor.optional(),
     captionStyle: CaptionStyle.partial().optional(),
-    audioEffects: z.array(Effect).optional(),
+    audioEffects: z.array(SharedEffect).optional(),
   }),
 });
 
@@ -754,7 +755,7 @@ export function trimHead<T extends Clip>(clip: T, at: number): T {
 
 /**
  * A clip's keyframes, timed from its start, as they are once its start moves `moved` seconds later (earlier when
- * negative), so each stays on the moment of the clip it was on: transform, level, speed and opacity keyframes.
+ * negative), so each stays on the moment of the clip it was on: transform, level, speed, opacity and effect keyframes.
  */
 export function keysFromStart(clip: MediaClip | ColorClip, moved: number): Partial<MediaClip> & Partial<ColorClip> {
   const shift = <K extends { time: number }>(keys: K[]) => keys.map(key => ({ ...key, time: key.time - moved }));
@@ -764,6 +765,7 @@ export function keysFromStart(clip: MediaClip | ColorClip, moved: number): Parti
       ...(clip.keyframes?.length && { keyframes: shift(clip.keyframes) }),
       ...(clip.volumeKeyframes?.length && { volumeKeyframes: shift(clip.volumeKeyframes) }),
       ...(clip.speedKeyframes?.length && { speedKeyframes: shift(clip.speedKeyframes) }),
+      ...(clip.effects?.some(effect => effect.keyframes) && { effects: effectsFromStart(clip.effects, moved) }),
     }),
   };
 }

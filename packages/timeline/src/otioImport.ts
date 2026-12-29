@@ -403,6 +403,7 @@ function importOtioTracks(otioTracks: Json[], project: Project, base: Timeline) 
             ...(match.mask ? { mask: match.mask } : {}),
             keyframes: retimedKeys(match.keyframes, match, sourceIn, speed),
             volumeKeyframes: retimedKeys(match.volumeKeyframes, match, sourceIn, speed),
+            opacityKeyframes: retimedKeys(match.opacityKeyframes, match, sourceIn, speed),
             opacity: match.opacity,
             volume: match.volume,
             audioTrack: match.audioTrack,
@@ -412,7 +413,8 @@ function importOtioTracks(otioTracks: Json[], project: Project, base: Timeline) 
             videoFadeOut: match.videoFadeOut,
             blendMode: match.blendMode,
             pictureLayer: match.pictureLayer,
-            effects: match.effects,
+            effects: match.effects.map(effect => !effect.keyframes ? effect : { ...effect, keyframes: Object.fromEntries(
+              Object.entries(effect.keyframes).map(([param, keys]) => [param, retimedKeys(keys, match, sourceIn, speed)!])) }),
             ...(transitionIn ? { transitionIn } : {}),
           }
         : { label: name || undefined, ...(transitionIn ? { transitionIn } : {}) };

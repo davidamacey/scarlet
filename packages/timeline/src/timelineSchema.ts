@@ -140,11 +140,43 @@ export const OpacityKeyframe = z.object({
 });
 export type OpacityKeyframe = z.infer<typeof OpacityKeyframe>;
 
+/**
+ * The effect settings that can move over a clip, by effect type: those FFmpeg works out again for every frame (`eq`'s
+ * and `vignette`'s expressions). A blur's, a sharpening's or an exposure's filter takes one number for the whole clip,
+ * so keys on them would be ignored: the schema refuses them.
+ */
+export const KEYABLE_EFFECT_PARAMS: Readonly<Record<string, readonly string[]>> = {
+  brightness: ["value"],
+  contrast: ["value"],
+  saturation: ["value"],
+  color: ["brightness", "contrast", "saturation", "gamma"],
+  vignette: ["amount"],
+};
+
+/** An effect setting's value at `time` (seconds from the clip's start), as an opacity keyframe's: it holds the first's and the last's. */
+export const EffectKeyframe = z.object({
+  time: z.number().finite(),
+  value: z.number().finite(),
+  ease: TransformKeyframe.shape.ease,
+});
+export type EffectKeyframe = z.infer<typeof EffectKeyframe>;
+
 export const Effect = z.object({
   type: z.string(), // e.g. "blur", "lut", "eq", "compressor", "denoise"
   params: z.record(z.unknown()).default({}),
   enabled: z.boolean().default(true),
+  /** Settings moving over a clip, by setting name (`KEYABLE_EFFECT_PARAMS`); each replaces that setting's value. */
+  keyframes: z.record(z.array(EffectKeyframe).min(1)).optional(),
 }).superRefine((effect, ctx) => {
+  for (const param of Object.keys(effect.keyframes ?? {})) {
+    const keyable = KEYABLE_EFFECT_PARAMS[effect.type];
+    if (keyable?.includes(param)) continue;
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom, path: ["keyframes", param],
+      message: keyable ? `${effect.type} keyframes can move ${keyable.join(", ")}, not ${param}`
+        : `${effect.type} settings can't move over a clip; keyframes work on ${Object.keys(KEYABLE_EFFECT_PARAMS).join(", ")}`,
+    });
+  }
   if (effect.type !== "grade") return;
   const checked = Grade.safeParse(effect.params);
   if (!checked.success) for (const issue of checked.error.issues) {
@@ -152,6 +184,11 @@ export const Effect = z.object({
   }
 });
 export type Effect = z.infer<typeof Effect>;
+
+/** A track's or the mix's effect: it runs on many clips, each on its own clock, so it holds one value. */
+export const SharedEffect = Effect.refine(effect => !effect.keyframes, {
+  message: "keyframes are for a clip's own effects: a track's or the mix's effects hold one value", path: ["keyframes"],
+});
 
 /**
  * How the picture moves from the clip before to this one, centred on the join between them. A dip passes through a
@@ -346,7 +383,7 @@ export const Track = z.object({
   /** Clip-level style defaults for caption tracks. */
   captionStyle: CaptionStyle.partial().optional(),
   /** Track-level effects applied to every clip on this track (e.g. shared color look, EQ, compressor, de-esser). */
-  effects: z.array(Effect).optional(),
+  effects: z.array(SharedEffect).optional(),
   clips: z.array(Clip).default([]),
 });
 export type Track = z.infer<typeof Track>;
@@ -379,7 +416,7 @@ export const Timeline = z.object({
   /** Background colour under all video tracks. */
   background: RenderColor.default("#000000"),
   /** Master audio bus effects applied once to the final mixed soundtrack (e.g. limiter, loudnorm, compressor, eq). */
-  audioEffects: z.array(Effect).optional(),
+  audioEffects: z.array(SharedEffect).optional(),
   createdAt: z.string().datetime().optional(),
 });
 export type Timeline = z.infer<typeof Timeline>;

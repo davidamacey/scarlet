@@ -1,7 +1,7 @@
 import type { TimeRange } from "./schemaBase.js";
 import type { MediaClip, VolumeKeyframe } from "./timelineSchema.js";
 import { clipEnd } from "./time.js";
-import { eased } from "./easing.js";
+import { eased, type KeyframeEase } from "./easing.js";
 import { firstIndexBy } from "./intervals.js";
 
 export { eased };
@@ -91,6 +91,14 @@ export function dipKeyframes(clip: Pick<MediaClip, "timelineIn" | "volumeKeyfram
 export function levelLines(keys: readonly VolumeKeyframe[] | undefined, from: number, to: number, gap: number, steps = 8): { time: number; db: number }[] {
   if (!keys?.length || to < from) return [];
   const sorted = [...keys].sort((a, b) => a.time - b.time);
+  return lineTimes(sorted, from, to, gap, steps).map(time => ({ time, db: sortedVolumeDbAt(sorted, time) }));
+}
+
+/**
+ * The moments from `from` to `to` where straight lines between a value's points follow keys `sorted` by time, as
+ * `levelLines` draws them: each key, `steps` pieces of an eased move, and `gap` seconds before the key a hold steps to.
+ */
+export function lineTimes(sorted: readonly { time: number; ease: KeyframeEase }[], from: number, to: number, gap: number, steps = 8): number[] {
   const times = new Set<number>([from, to]);
   sorted.forEach((a, i) => {
     times.add(a.time);
@@ -99,5 +107,5 @@ export function levelLines(keys: readonly VolumeKeyframe[] | undefined, from: nu
     if (a.ease === "hold") times.add(Math.max(a.time, b.time - gap));
     else if (a.ease !== "linear") for (let s = 1; s < steps; s++) times.add(a.time + (b.time - a.time) * s / steps);
   });
-  return [...times].filter(t => t >= from - 1e-9 && t <= to + 1e-9).sort((a, b) => a - b).map(time => ({ time, db: sortedVolumeDbAt(sorted, time) }));
+  return [...times].filter(t => t >= from - 1e-9 && t <= to + 1e-9).sort((a, b) => a - b);
 }

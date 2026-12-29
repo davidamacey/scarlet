@@ -1,5 +1,5 @@
 /** One picture plan shared by the Metal and Direct3D renderers. No audio, file encoding or cache policy here. */
-import { mediaSourceWindow, opacityAt, parseColor, seeThrough, pictureOrder, planTransitions, snapToFrame, type BlendMode, type ClipMask, type ColorClip, type Effect, type MediaAsset, type MediaClip, type Project,
+import { hasEffectKeys, mediaSourceWindow, opacityAt, parseColor, seeThrough, pictureOrder, planTransitions, snapToFrame, type BlendMode, type ClipMask, type ColorClip, type Effect, type MediaAsset, type MediaClip, type Project,
   type TimeRange, type Timeline, type TransformKeyframe, type TransitionMotion } from "@scarlet/timeline";
 import { resolveMediaFileAsync } from "./assetPath.js";
 import { hasVisibleCaptions } from "./captionCues.js";
@@ -404,7 +404,7 @@ export function gradedCameraCut(project: Project, timeline: Timeline, range: { s
     for (const clip of track.clips) {
       if (clip.enabled === false || !clipPlacement(clip, range, .5 / project.settings.sampleRate)) continue;
       if (clip.kind !== "media" || plan.motions.get(clip.id)?.length || clip.transform || clip.keyframes?.length ||
-          clip.mask || seeThrough(clip) || clip.videoFadeIn || clip.videoFadeOut || clip.reverse || clip.speedKeyframes?.length ||
+          clip.mask || seeThrough(clip) || hasEffectKeys(clip.effects) || clip.videoFadeIn || clip.videoFadeOut || clip.reverse || clip.speedKeyframes?.length ||
           (clip.blendMode && clip.blendMode !== "normal")) return false;
       const asset = assets.get(clip.mediaId);
       const effects = [...clip.effects, ...track.effects ?? []].filter(changesPicture);
@@ -543,6 +543,8 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       const blend = nativeBlend(clip);
       if (clip.blendMode && clip.blendMode !== "normal" && (!blend || opts.outputHdr)) return fallback("blend mode");
       const all = [...clip.effects, ...track.effects ?? []], blurs = all.filter(effect => isBlur(effect.type) && changesPicture(effect));
+      // A colour table holds one look; moving settings are worked out for each frame by the graph.
+      if (hasEffectKeys(clip.effects)) return fallback("effect keyframes");
       if (blurs.length && (opts.outputHdr || !nativeLooks())) return fallback("blur effect");
       const effects = all.filter(effect => !isBlur(effect.type) && effect.type !== "flip"), effect = effects.find(changesPicture);
       // An area that is blurred once the picture is mirrored is measured from its other side.
