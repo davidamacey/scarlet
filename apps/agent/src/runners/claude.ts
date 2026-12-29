@@ -1,6 +1,7 @@
 /** Claude receives the opening message on stdin. A side check can call only Scarlet MCP tools; a request has its shell, file and web tools too. */
 import { mkdir, open, readdir, realpath, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { delimiter, isAbsolute, join, relative, resolve } from "node:path";
+import { contextEnv } from "../providers.js";
 import { writePrivateFile } from "../private-files.js";
 import { claudeConfigDir, claudeProjectDirs } from "../taskDirs.js";
 import { briefInput, COMPACTED, COMPACTING, COMPACTION_ENDED, CONTROL_DIR, DEFAULT_STALL_MS, isAuthError, isQuestionTool, nextPlanEvent, prettyToolName, questionText, refreshPromptWithoutShell, toolCallTarget, workspaceEnv, type RunAgentOptions, type RunAgentResult, type RunnerEvent } from "./types.js";
@@ -421,6 +422,8 @@ export function buildClaudeCommand(
   bin: string,
   tmpDir: string,
   bare = false,
+  /** Files and folders closed to a request's shell and file tools beside the control files (`closedPaths`). */
+  closed: readonly string[] = [],
 ): ClaudeCommand {
   const mcpConfigPath = join(tmpDir, "mcp.json");
   const systemPath = join(tmpDir, "system.md");
@@ -435,10 +438,12 @@ export function buildClaudeCommand(
   const sandbox = ws
     ? { enabled: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true, failIfUnavailable: true,
         network: { allowedDomains: ["*"] },
-        filesystem: { denyRead: [tmpDir, ...CLAUDE_SENSITIVE_DENY_READ], ...(ws.readDirs.length && { allowRead: ws.readDirs }) } }
+        filesystem: { denyRead: [tmpDir, ...CLAUDE_SENSITIVE_DENY_READ, ...closed], ...(ws.readDirs.length && { allowRead: ws.readDirs }) } }
     : { enabled: true, allowUnsandboxedCommands: false };
   const control = `//${tmpDir.replace(/\\/g, "/").replace(/^\/+/, "")}/**`;
-  const permissions = ws ? { blockReadsOutsideWorkingDirectories: true, allow: ["WebFetch(domain:*)"], deny: [`Read(${control})`, `Edit(${control})`] } : undefined;
+  const permissions = ws ? { blockReadsOutsideWorkingDirectories: true, allow: ["WebFetch(domain:*)"], deny: [`Read(${control})`, `Edit(${control})`,
+    // Two slashes start an absolute path in a rule. A path can be a file or a folder, and each needs its own form.
+    ...closed.flatMap(path => ["Read", "Edit"].flatMap(tool => [`${tool}(/${path})`, `${tool}(/${path}/**)`]))] } : undefined;
   // A request's helpers: one type, with Scarlet's tools that change nothing; Claude Code's own types are refused.
   const helpers = ws && opts.helperTools?.length ? opts.helperTools : undefined;
   const tools = [CLAUDE_TOOL_SEARCH, ...(ws ? CLAUDE_WORKSPACE_TOOLS : []), ...(opts.plan ? CLAUDE_PLAN_TOOLS : []), ...(helpers ? CLAUDE_HELPER_TOOLS : [])];
@@ -563,6 +568,26 @@ function sandboxUnavailableFailure(stderr: string, result?: string): boolean {
     .some(needle => combined.includes(needle));
 }
 
+/**
+ * The files and folders `SCARLET_DENY_READ` names, separated as PATH is, for a host whose own data a request's shell and
+ * file tools must not read: a program built on Scarlet knows which of its files hold keys. A link is closed with what it
+ * leads to. Claude Code can't open part of a closed folder again, so one that holds the task's folder would stop the run.
+ */
+async function closedPaths(value: string | undefined, cwd: string): Promise<string[]> {
+  const named = value?.split(delimiter).map(path => path.trim()).filter(Boolean) ?? [];
+  const own = await realpath(cwd);
+  const closed = new Set<string>();
+  for (const path of named) {
+    if (!isAbsolute(path)) throw new Error("SCARLET_DENY_READ takes whole paths.");
+    if (/[*?[\]\\]/.test(path)) throw new Error("SCARLET_DENY_READ can't take a path with *, ?, [, ] or a backslash.");
+    for (const spelled of [resolve(path), await realpath(path).catch(() => resolve(path))]) {
+      if ([own, resolve(cwd)].some(folder => !relative(spelled, folder).startsWith(".."))) throw new Error("SCARLET_DENY_READ closes the folder tasks work in. Name what to close inside it instead.");
+      closed.add(spelled);
+    }
+  }
+  return [...closed];
+}
+
 export async function runClaude(opts: RunAgentOptions): Promise<RunAgentResult> {
   // Scarlet's own variables stay out of the run, so its shell never holds the token.
   let runOpts = opts;
@@ -574,7 +599,19 @@ export async function runClaude(opts: RunAgentOptions): Promise<RunAgentResult> 
   const bin = await resolveCli("claude", runOpts.bin, runOpts.env ?? process.env);
   const tmpDir = join(runOpts.cwd, CONTROL_DIR);
   await mkdir(tmpDir, { recursive: true });
-  let cmd = buildClaudeCommand(runOpts, bin, tmpDir, claudeCanRunBare(env));
+  const runLog = runnerLog(runOpts, "claude");
+  let closed: string[] = [];
+  try { if (runOpts.workspace) closed = await closedPaths((runOpts.env ?? process.env).SCARLET_DENY_READ, runOpts.cwd); }
+  catch (error) {
+    // Without the whole list the run could read what the host meant to close.
+    runLog(`could not start: ${errMsg(error)}`);
+    return { ok: false, summary: "", error: errMsg(error) };
+  }
+  const sizes = contextEnv(runOpts.context, runOpts.agent, runOpts.model, runLog);
+  Object.assign(env, sizes);
+  const command = () => buildClaudeCommand({ ...runOpts, ...(Object.keys(sizes).length && { settingsEnv: { ...runOpts.settingsEnv, ...sizes } }) },
+    bin, tmpDir, claudeCanRunBare(env), closed);
+  let cmd = command();
   for (const [p, content] of Object.entries(cmd.files)) await writePrivateFile(p, content);
 
   // Avoid nested-session refusal when the host itself runs under Claude Code.
@@ -590,7 +627,6 @@ export async function runClaude(opts: RunAgentOptions): Promise<RunAgentResult> 
 
   const stamp = await binaryStamp(cmd.file);
   const known = unsupportedClaudeFlags.get(stamp);
-  const runLog = runnerLog(runOpts, "claude");
   if (known) {
     for (const flag of known) stripClaudeCompatFlag(cmd.args, flag);
     if (known.size) runLog(`runs without ${[...known].join(", ")}: this version refused them before`);
@@ -644,7 +680,7 @@ export async function runClaude(opts: RunAgentOptions): Promise<RunAgentResult> 
     if (!ok && !st.started && !mcpFailed && runOpts.workspace && sandboxUnavailableFailure(outcome.stderr, st.result)) {
       runLog("sandbox unavailable; trying again without shell tools");
       runOpts = { ...await refreshPromptWithoutShell(runOpts), workspace: undefined };
-      cmd = buildClaudeCommand(runOpts, bin, tmpDir, claudeCanRunBare(env));
+      cmd = command();
       const cachedFlags = unsupportedClaudeFlags.get(stamp);
       if (cachedFlags) for (const flag of cachedFlags) stripClaudeCompatFlag(cmd.args, flag);
       for (const [p, content] of Object.entries(cmd.files)) await writePrivateFile(p, content);

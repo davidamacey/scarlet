@@ -8,8 +8,8 @@ import { MultipartParseError, parseMultipartRequest } from "@remix-run/multipart
 import { clipLogConversion, embedMediaMeta, ffprobeAvailable, openSeekableGraphic, packedGraphicPath, fileInDirectoryAsync, graphicFileStamp, indexedFrameInput, heardAudio, heardAudioKey, isLinkedMedia, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, missingFfprobeMessage, renameWithRetry, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { MediaFolderPath, TranscriptionService, AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
-import { flattenWords, SEARCH_CONTEXT_WORDS_MOST } from "@scarlet/shared";
+import { MediaFacts, MediaFolderPath, TranscriptionService, AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
+import { flattenWords, SEARCH_CONTEXT_WORDS_MOST, SpeakerTurnsRequest } from "@scarlet/shared";
 import { retakeGroups } from "@scarlet/mcp/media-profile";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
@@ -38,6 +38,7 @@ import { withFolderVideo } from "../services/videoFolders.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { annotateMissingMedia } from "../services/mediaPath.js";
 import { readStillsWhenSeen } from "../services/mediaStills.js";
+import { sharedDialogueDetector } from "../services/dialogueDetections.js";
 import { latestTranscription, settleAlignment, startTranscription, transcriptionHeld } from "../services/transcription.js";
 import { waveformPauses } from "../services/waveformPauses.js";
 import { getWaveform, readWaveformCache } from "../services/waveforms.js";
@@ -180,6 +181,33 @@ export function mediaRoutes(ctx: Ctx) {
     // What was made from the old track is made again from the new one: its transcript and its previews.
     if (media.refresh) await ctx.track(media.refresh(), source.projectId);
     return c.json({ media: ctx.repos.projects.getMedia(media.saved.id) ?? media.saved });
+  });
+
+  r.put("/projects/:id/media/:mediaId/speaker-turns", async c => {
+    const { id: projectId } = requireProjectHeader(ctx, c.req.param("id"));
+    const media = requireMedia(ctx, c.req.param("mediaId"), projectId);
+    requireAudio(media);
+    const attempt = requestAttempt(c.req.raw);
+    requireProjectLocalPauseTarget(ctx, attempt, projectId);
+    const body = await jsonBody(c, SpeakerTurnsRequest, 8 * 1024 * 1024);
+    const turns = await ctx.track(ctx.speakers.give(ctx, projectId, media, body), projectId);
+    if (turns) await ctx.track(sharedDialogueDetector(ctx).relabel(projectId, media, turns), projectId);
+    return c.json({ media: requireMedia(ctx, media.id, projectId) });
+  });
+
+  r.put("/projects/:id/media/:mediaId/facts", async c => {
+    // The summary calls them the library's words, so a request's own agent can't write them.
+    if (requestAttempt(c.req.raw)) throw forbidden("Only the program that holds the library can say what it knows of a file.");
+    const { facts } = await jsonBody(c, z.object({ facts: MediaFacts.nullable() }));
+    const media = ctx.db.transaction(() => {
+      const { id: projectId } = requireProjectHeader(ctx, c.req.param("id"));
+      const { id } = requireMedia(ctx, c.req.param("mediaId"), projectId);
+      ctx.repos.projects.setMediaFacts(id, facts);
+      const saved = requireMedia(ctx, id, projectId);
+      ctx.bus.publish({ type: "media.updated", projectId, media: saved });
+      return saved;
+    }, "immediate")();
+    return c.json({ media });
   });
 
   r.post("/projects/:id/media", async (c) => {

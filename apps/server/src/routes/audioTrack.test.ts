@@ -115,6 +115,26 @@ it("ingests multi-track recordings, validates and switches audioTrack, and rebui
   expect((await put0.json() as { media: MediaAsset }).media.audioTrack).toBeUndefined();
 });
 
+it("keeps what a library says of a file with it, and takes it away again", async () => {
+  const { media } = await (async () => {
+    const src = join(directory, "beach.mp4");
+    await ffmpeg(["-y", "-f", "lavfi", "-i", "color=c=blue:s=64x64:r=24:d=1", "-c:v", "libx264", src]);
+    return await (await api("POST", `/projects/${project.id}/media/import`, { path: src })).json() as { media: MediaAsset };
+  })();
+  await settle();
+  const put = (facts: unknown, projectId = project.id) => api("PUT", `/projects/${projectId}/media/${media.id}/facts`, { facts });
+  const kept = () => workspace.ctx.repos.projects.getMedia(media.id);
+  expect((await (await put("Lisbon, 14 June 2026")).json() as { media: MediaAsset }).media.facts).toBe("Lisbon, 14 June 2026");
+  // Work on the file that began earlier saves its own copy of the asset, without them.
+  const { facts: _, ...earlier } = kept()!;
+  workspace.ctx.repos.projects.putMedia(project.id, earlier, "ready");
+  expect(kept()).toMatchObject({ facts: "Lisbon, 14 June 2026", status: "ready" });
+  expect((await put("x".repeat(401))).status).toBe(400);
+  expect((await put("Porto", "prj_other")).status).toBe(404);
+  expect((await put(null)).status).toBe(200);
+  expect(kept()).not.toHaveProperty("facts");
+});
+
 /** A video whose Track 1 is silent mono and Track 2 a stereo tone. Neither is marked default, so FFmpeg left to itself plays Track 2. */
 async function firstTrackSilent() {
   const src = join(directory, "first-silent.mkv");

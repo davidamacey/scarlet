@@ -1,5 +1,5 @@
 import { cutText, planText, type AgentEffort, type AgentId, type AgentUsage, type PlanStep, type SubscriptionQuota, type TaskPrompt } from "@scarlet/shared";
-import type { ProvidersConfig } from "../config.js";
+import type { ContextConfig, ProvidersConfig } from "../config.js";
 
 export type RunnerEventType = "log" | "tool" | "question" | "plan" | "result" | "error";
 
@@ -96,6 +96,8 @@ export interface RunAgentOptions extends RunPrompt {
   env?: NodeJS.ProcessEnv;
   /** The extra providers' addresses and keys from agent.json, for an Ollama, LM Studio, OpenRouter or custom endpoint run. */
   providers?: ProvidersConfig;
+  /** Each model's context sizes from agent.json, for a run through Claude Code. */
+  context?: ContextConfig;
   /**
    * Variables Claude Code takes from its `--settings` flag, which outranks the user's own settings files: a provider
    * run's address and model, so a user's `env` block can't send it elsewhere. Never a secret: it is on the command line.

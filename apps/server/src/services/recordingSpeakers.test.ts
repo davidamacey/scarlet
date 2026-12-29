@@ -1,12 +1,14 @@
-import fs, { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import fs, { mkdtemp, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { createProject } from "@scarlet/timeline";
+import { ScarletClient } from "@scarlet/shared";
+import { createProject, type Transcript } from "@scarlet/timeline";
 import { createApp } from "../app.js";
+import { accessToken } from "../auth.js";
 import * as ffmpeg from "../render/ffmpeg.js";
 import { LocalWhisperModel } from "../transcribe/localModel.js";
 import { speakerAnalysisVersion } from "../transcribe/speakerLabels.js";
@@ -16,10 +18,10 @@ import * as machine from "./machine.js";
 import { speakerRetryDelayMs, speakersAtOnce, speakerSessions, speakersRunBeside } from "./recordingSpeakers.js";
 
 /** An engine whose decode, model downloads and worker program are faked; mocks a bundled GPU runtime unless `gpu: false`. */
-async function speakerFixture(opts: { gpu?: boolean; beside?: boolean; projectName?: string } = {}) {
+async function speakerFixture(opts: { gpu?: boolean; beside?: boolean; projectName?: string; env?: NodeJS.ProcessEnv } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-speakers-"));
   const logs: string[] = [];
-  const { ctx } = createApp({ dataDir: dir, skillsSeedDir: dir, env: {}, log: message => logs.push(message) });
+  const { app, ctx } = createApp({ dataDir: dir, skillsSeedDir: dir, env: opts.env ?? {}, log: message => logs.push(message) });
   onTestFinished(async () => {
     await ctx.close();
     vi.restoreAllMocks();
@@ -53,7 +55,7 @@ async function speakerFixture(opts: { gpu?: boolean; beside?: boolean; projectNa
     return media;
   };
   return {
-    ctx, project, logs, failing, workers, recording,
+    app, ctx, project, logs, failing, workers, recording,
     said: () => logs.filter(line => line.startsWith("[speakers]")),
     /** Speaker turns for a new recording. */
     async analyse(name: string) {
@@ -448,4 +450,99 @@ it("has one session at work while the editor plays, and shares them between reco
   await vi.waitFor(() => expect(workers[0]!.told.at(-1)).toEqual({ sessions: 4 }), { timeout: 10_000 });
   workers[0]!.end();
   await camera;
+});
+
+/** An engine told that another program finds the speakers, and a transcribed recording of a question and its answer. */
+async function outsideFixture(env: NodeJS.ProcessEnv = { SCARLET_SPEAKERS: "external" }) {
+  const fixture = await speakerFixture({ gpu: false, beside: true, env });
+  const { app, ctx, project, workers } = fixture;
+  ctx.repos.settings.update({ transcription: { provider: "whispercpp", whisperCppPath: process.execPath } });
+  const media = ctx.repos.projects.putMedia(project.id, { id: "talk", name: "talk", path: "talk.wav", kind: "audio", transcriptId: "trs_talk" }, "ready");
+  const file = join(ctx.paths.media(project.id), media.path);
+  await writeFile(file, "talk");
+  const word = (text: string, start: number) => ({ text, start, end: start + 1 });
+  ctx.repos.transcripts.put({ id: "trs_talk", projectId: project.id, mediaId: media.id, segments: [
+    { id: "s1", start: 0, end: 2, text: "Who came?", words: [word("Who", 0), word("came?", 1)] },
+    { id: "s2", start: 5, end: 7, text: "Nobody did.", words: [word("Nobody", 5), word("did.", 6)] },
+  ] } as unknown as Transcript);
+  const client = new ScarletClient({ baseUrl: "https://speakers.local", token: accessToken(ctx), fetch: async (url, init) => app.request(url, init) });
+  const { size, mtimeMs } = await stat(file);
+  const linked = () => ctx.repos.transcripts.get(ctx.repos.projects.getMedia(media.id)!.transcriptId!)!;
+  return { ...fixture, media, file, client, linked, heard: { size, mtimeMs },
+    label: () => ctx.speakers.ensure(ctx, project.id, media, linked(), undefined, false),
+    said: () => linked().segments.map(s => s.speaker), workers };
+}
+const conversation = [{ start: 0, end: 2.5, speaker: 1 }, { start: 4.5, end: 7.5, speaker: 2 }];
+
+it("labels a transcript with the turns another program found, and never looks for the speakers itself", async () => {
+  const { ctx, project, media, client, heard, label, said, linked, workers } = await outsideFixture();
+  const labelling = label();
+  // The analysis a pass asks for waits for the same turns.
+  const asked = ctx.speakers.turns(ctx, project.id, media, undefined, true);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  expect([said(), workers]).toEqual([[undefined, undefined], []]);
+  const { media: saved } = await client.setSpeakerTurns(project.id, media.id, { turns: conversation, heard });
+  expect(said()).toEqual(["Speaker 1", "Speaker 2"]);
+  expect(saved.transcriptId).toBe(linked().id);
+  expect(await asked).toEqual(conversation);
+  await labelling;
+  // Told again, or asked to label it again, nothing changes and nothing is analysed.
+  const { id } = linked();
+  await client.setSpeakerTurns(project.id, media.id, { turns: conversation, heard });
+  await label();
+  expect([linked().id, workers]).toEqual([id, []]);
+});
+
+it("finds the speakers itself once it is told that no turns are coming, or has waited long enough", async () => {
+  const told = await outsideFixture();
+  const labelling = told.label();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  expect(told.workers).toEqual([]);
+  await told.client.setSpeakerTurns(told.project.id, told.media.id, { turns: null });
+  await labelling;
+  expect([told.workers.length, told.linked().speakerAnalysis?.version]).toEqual([1, speakerAnalysisVersion]);
+
+  const waited = await outsideFixture({ SCARLET_SPEAKERS: "external", SCARLET_SPEAKERS_WAIT_SECONDS: "0.2" });
+  await waited.label();
+  expect([waited.workers.length, waited.linked().speakerAnalysis?.version]).toEqual([1, speakerAnalysisVersion]);
+  expect(waited.logs).toContainEqual(expect.stringContaining("no speaker turns came"));
+  // Turns that come after all replace what it found.
+  await waited.client.setSpeakerTurns(waited.project.id, waited.media.id, { turns: conversation, heard: waited.heard });
+  expect(waited.said()).toEqual(["Speaker 1", "Speaker 2"]);
+  expect(await waited.ctx.speakers.turns(waited.ctx, waited.project.id, waited.media)).toEqual(conversation);
+});
+
+it("keeps the turns it was given when its own analysis of the recording ends after them", async () => {
+  const { ctx, project, media, client, heard, said } = await outsideFixture({});
+  const workers = abortableWorkers();
+  const own = ctx.speakers.turns(ctx, project.id, media);
+  await vi.waitFor(() => expect(workers).toHaveLength(1), { timeout: 10_000 });
+  await client.setSpeakerTurns(project.id, media.id, { turns: conversation, heard });
+  workers[0]!();
+  expect(await own).toEqual(conversation);
+  expect(await ctx.speakers.turns(ctx, project.id, media)).toEqual(conversation);
+  expect(said()).toEqual(["Speaker 1", "Speaker 2"]);
+});
+
+it("refuses turns that aren't of the recording as it is now", async () => {
+  const { ctx, project, media, file, client, heard, said, linked } = await outsideFixture();
+  const give = (body: Parameters<typeof client.setSpeakerTurns>[2], projectId = project.id) => client.setSpeakerTurns(projectId, media.id, body);
+  await expect(give({ turns: conversation, heard: { ...heard, audioTrack: 1 } })).rejects.toMatchObject({ status: 409, code: "media_changed" });
+  await expect(give({ turns: conversation } as never)).rejects.toMatchObject({ status: 400 });
+  await expect(give({ turns: [{ start: 3, end: 2, speaker: 1 }], heard })).rejects.toMatchObject({ status: 400 });
+  const other = ctx.repos.projects.insert(createProject("Other"));
+  await expect(give({ turns: conversation, heard }, other.id)).rejects.toMatchObject({ status: 404 });
+  await utimes(file, new Date(), new Date(heard.mtimeMs + 5000));
+  await expect(give({ turns: conversation, heard })).rejects.toMatchObject({ status: 409, code: "media_changed" });
+  expect([said(), linked().id]).toEqual([[undefined, undefined], "trs_talk"]);
+  expect(await readdir(ctx.paths.waveforms(project.id)).catch(() => [])).toEqual([]);
+});
+
+it("doesn't hold a recording's word times for turns that only come once its transcript is done", async () => {
+  const { ctx, project, media, client, heard } = await outsideFixture();
+  const asked = ctx.speakers.turns(ctx, project.id, media, undefined, true);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  await expect(Promise.race([ctx.speakers.awaitedByPass(project.id).then(() => "went on"), new Promise(resolve => setTimeout(() => resolve("held"), 1000))])).resolves.toBe("went on");
+  await client.setSpeakerTurns(project.id, media.id, { turns: conversation, heard });
+  await asked;
 });

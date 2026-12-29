@@ -1,4 +1,5 @@
 import type { AgentAvailability, AgentEffort, AgentOptionId, ModelOptions } from "./agents.js";
+import { EDITING_TOOL_GROUPS } from "./editingTools.js";
 import { mediaModelKey, type MediaModelSetting } from "./taskModels.js";
 
 /**
@@ -108,6 +109,24 @@ export function toolWait(caps: Pick<AgentCapabilities, "toolWaitSeconds">, margi
 export const HELPER_TOOLS: readonly string[] = ["timeline_get", "timeline_at", "timeline_transcript", "timeline_frame", "timeline_join_audit",
   "source_audio", "watch_video", "media_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "screen_text", "screen_reading",
   "transcript_get", "transcript_search", "dialogue_check_join", "style_guide_get", "skills_list"];
+
+let toldOfHelperTools: string | undefined;
+
+/**
+ * `HELPER_TOOLS` and the names in `SCARLET_HELPER_TOOLS`, separated by commas. A host that starts its own tool server
+ * (`SCARLET_MCP_CLI`) knows which of the tools it adds only read; without this no helper could call one. Scarlet's own
+ * tools stay as listed above, so the setting can't hand a helper one that saves.
+ */
+export function helperTools(extra: string | undefined): string[] {
+  const ownTools = new Set<string>(EDITING_TOOL_GROUPS.flatMap(group => [...group.tools]));
+  const names = [...new Set(extra?.split(",").map(name => name.trim()).filter(Boolean))].filter(name => !HELPER_TOOLS.includes(name));
+  const added = names.filter(name => /^[a-z][a-z0-9_]{0,63}$/.test(name) && !name.startsWith("mcp__") && !ownTools.has(name));
+  if (added.length < names.length && toldOfHelperTools !== extra) {
+    toldOfHelperTools = extra;
+    console.warn(`[scarlet] SCARLET_HELPER_TOOLS left out ${names.length - added.length} names: helpers only read, so it takes the lower-case names of a host's own reading tools`);
+  }
+  return [...HELPER_TOOLS, ...added];
+}
 
 export const DEFAULT_RESULT_CHARS = 40_000;
 

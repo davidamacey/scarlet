@@ -127,6 +127,20 @@ it("reads the selected input's existing acoustic words with transcription off", 
   expect(speaker).not.toHaveBeenCalled();
 });
 
+it("labels a scan's saved pages again when another program's speaker turns replace its own", async () => {
+  const { ctx, project, media, client } = await cloudScanFixture();
+  const upload = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ text: "Hello there",
+    words: [{ word: "Hello", start: 1, end: 2 }, { word: "there", start: 2, end: 3 }] }));
+  const page = () => client.dialogueDetections(project.id, { mediaId: media.id, from: 0, to: 60 });
+  const speakers = (result: Awaited<ReturnType<typeof page>>) => [result.speakerTurns, result.segments.map(s => s.speaker)];
+  expect(speakers(await page())).toEqual([[{ start: 0, end: 60, speaker: 1 }], ["Speaker 1"]]);
+  const { size, mtimeMs } = await stat(join(ctx.paths.media(project.id), media.path));
+  await client.setSpeakerTurns(project.id, media.id, { heard: { size, mtimeMs },
+    turns: [{ start: 0, end: 0.5, speaker: 2 }, { start: 0.8, end: 4, speaker: 1 }, { start: 10, end: 20, speaker: 2 }] });
+  expect(speakers(await page())).toEqual([[{ start: 0, end: 0.5, speaker: 1 }, { start: 0.8, end: 4, speaker: 2 }, { start: 10, end: 20, speaker: 1 }], ["Speaker 2"]]);
+  expect(upload).toHaveBeenCalledOnce();
+});
+
 it("reads only the kept speech frames, including a word missing from the transcript", async () => {
   const { ctx, project, media, speaker, request } = await cloudScanFixture();
   const file = fileInDirectory(ctx.paths.media(project.id), media.path)!;

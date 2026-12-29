@@ -1,14 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
-import type { Stats } from "node:fs";
+import { existsSync, type Stats } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isSea } from "node:sea";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { heardAudio, heardAudioKey, removeTemporary, renameWithRetry, resolveMediaFileAsync, type HeardAudio } from "@scarlet/render";
-import { SpeakerProgress, type ServerSettings } from "@scarlet/shared";
+import { SpeakerProgress, type ServerSettings, type SpeakerTurnsRequest } from "@scarlet/shared";
 import { newId, type MediaAsset, type Transcript } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
+import { conflict, notFound } from "../errors.js";
 import { extractWav, run } from "../render/ffmpeg.js";
 import { LocalWhisperModel } from "../transcribe/localModel.js";
 import { labelTranscript, numberSpeakers, speakerAnalysisVersion, speakerTurnCacheVersion, type SpeakerTurn } from "../transcribe/speakerLabels.js";
@@ -115,6 +117,23 @@ export function matchesSpeakerStream(media: MediaAsset, decoded?: HeardAudio) {
   return heardAudioKey(decoded) === heardAudioKey(speakerAudio(media));
 }
 
+/** How long an analysis waits for another program's turns (`SCARLET_SPEAKERS=external`) before Scarlet makes its own. */
+const OUTSIDE_WAIT_SECONDS = 600;
+
+/** Whether another program says who speaks (`RecordingSpeakers.give`), and for how many milliseconds to wait for it. */
+function outsideWait(ctx: Pick<Ctx, "options">): number | undefined {
+  const env = ctx.options.env ?? process.env;
+  if (env.SCARLET_SPEAKERS !== "external") return;
+  const seconds = Number(env.SCARLET_SPEAKERS_WAIT_SECONDS);
+  return 1000 * (seconds > 0 && seconds <= 86_400 ? seconds : OUTSIDE_WAIT_SECONDS);
+}
+
+/** What another program has said of one recording's speakers. `answered` settles with its turns, with word that none are coming, or when time is up. */
+interface OutsideAnswer { answered: Promise<void>; answer(): void; given?: true; limit?: ReturnType<typeof setTimeout> }
+
+/** One analysis asked for. `outside`: it waits for another program's turns. */
+interface Asked { projectId: string; mediaId: string; priority: boolean; outside?: true }
+
 /** How often a shared analysis is told how much of the computer it may use. */
 const SHARE_CHECK_MS = 500;
 
@@ -141,7 +160,11 @@ export class RecordingSpeakers {
   private readonly retryFailures = new Map<string, number>();
   private readonly active = new Map<string, { projectId: string; progress: SpeakerProgress }>();
   /** Analyses asked for and not yet ended, each settled when it ends either way. `priority`: a dialogue pass is waiting for it. */
-  private readonly analyses = new Map<Promise<void>, { projectId: string; mediaId: string; priority: boolean }>();
+  private readonly analyses = new Map<Promise<void>, Asked>();
+  /** What another program said of each recording's speakers, by the name its turns are saved under. */
+  private readonly outside = new Map<string, OutsideAnswer>();
+  /** Turns are saved one recording at a time, so an analysis that ends late can't replace the turns another program gave. */
+  private saving: Promise<unknown> = Promise.resolve();
   /** Resolves when the last request has entered the work queue, even if its file was missing. */
   private placed: Promise<void> = Promise.resolve();
   /** The GPU runtime failed an analysis the CPU then finished, so analysis stays on the CPU until the engine restarts. */
@@ -210,10 +233,11 @@ export class RecordingSpeakers {
     const previous = this.placed;
     let placed!: () => void;
     this.placed = new Promise<void>(resolve => { placed = resolve; });
-    const analysis = this.analysed(ctx, projectId, media, decoded, priority, previous, placed);
+    const asked: Asked = { projectId, mediaId: media.id, priority };
+    const analysis = this.analysed(ctx, media, decoded, asked, previous, placed);
     const ended = analysis.then(() => undefined, () => undefined);
     // Register before the file lookup finishes so dependent work can wait from the instant a pass asks.
-    this.analyses.set(ended, { projectId, mediaId: media.id, priority });
+    this.analyses.set(ended, asked);
     try { return await analysis; }
     finally {
       this.analyses.delete(ended);
@@ -225,8 +249,109 @@ export class RecordingSpeakers {
     }
   }
 
-  private async analysed(ctx: Ctx, projectId: string, media: MediaAsset, decoded: DecodedRecording | undefined, priority: boolean,
+  /** Save turns once no other save is under way. `save` returns the turns the recording then has. */
+  private async inTurn(save: () => Promise<SpeakerTurn[]>): Promise<SpeakerTurn[]> {
+    const saved = this.saving.then(save);
+    this.saving = saved.catch(() => {});
+    return saved;
+  }
+
+  private outsideAnswer(key: string): OutsideAnswer {
+    const known = this.outside.get(key);
+    if (known) return known;
+    let settle!: () => void;
+    const answered = new Promise<void>(resolve => { settle = resolve; });
+    const entry: OutsideAnswer = { answered, answer: () => { clearTimeout(entry.limit); settle(); } };
+    if (this.outside.size >= 256) {
+      const [oldest, first] = this.outside.entries().next().value!;
+      first.answer();
+      this.outside.delete(oldest);
+    }
+    this.outside.set(key, entry);
+    return entry;
+  }
+
+  /** Wait for another program's turns for `limit` milliseconds from the first time they were asked for. */
+  private async waitForOutside(ctx: Ctx, key: string, asked: Asked, limit: number, signal: AbortSignal) {
+    const entry = this.outsideAnswer(key);
+    entry.limit ??= setTimeout(() => {
+      ctx.log(`[speakers] ${asked.mediaId}: no speaker turns came in ${humanDuration(limit)}, so Scarlet finds them itself`);
+      entry.answer();
+    }, limit).unref();
+    asked.outside = true;
+    try {
+      signal.throwIfAborted();
+      await new Promise<void>((resolve, reject) => {
+        const stop = () => reject(signal.reason);
+        signal.addEventListener("abort", stop, { once: true });
+        void entry.answered.then(resolve).finally(() => signal.removeEventListener("abort", stop));
+      });
+    } finally { delete asked.outside; }
+  }
+
+  /**
+   * Take the turns another program found over a whole recording in place of Scarlet's own analysis: saved where that
+   * saves its own, so everything that reads a recording's speakers reads these, and put on its transcript, even one that
+   * has labels. A name the editor gave stays. `null`: that program has none, and Scarlet looks for the speakers itself.
+   */
+  async give(ctx: Ctx, projectId: string, media: MediaAsset, request: SpeakerTurnsRequest): Promise<SpeakerTurn[] | undefined> {
+    const file = await resolveMediaFileAsync(ctx.paths.media(projectId), media);
+    const info = file && await stat(file).catch(() => undefined);
+    if (!file || !info) throw notFound("source file");
+    const key = turnsKey(file, info, speakerKey(media));
+    if (!request.turns) {
+      this.outsideAnswer(key).answer();
+      return;
+    }
+    const { heard } = request, changed = () => conflict("media_changed", "These speaker turns are of an earlier copy of this recording, or of another of its audio tracks.");
+    // Another program's clock can round a file's time in the last digits.
+    if (info.size !== heard.size || Math.abs(info.mtimeMs - heard.mtimeMs) >= 1 ||
+        !matchesSpeakerStream(media, { audioTrack: heard.audioTrack, audioStreamCount: media.audioStreams?.length })) throw changed();
+    // `numberSpeakers` counts from 0, as the analysis does, and takes a voice nobody was matched to as -1.
+    const turns = numberSpeakers(request.turns.map(turn => ({ ...turn, speaker: turn.speaker - 1 })));
+    const saved = turnsFile(ctx, projectId, key), tmp = `${saved}.${randomUUID()}.tmp`;
+    const signal = ctx.projectSignal(projectId), entry = this.outsideAnswer(key);
+    try {
+      await mkdir(ctx.paths.waveforms(projectId), { recursive: true });
+      await writeFile(tmp, JSON.stringify(turns));
+      await this.inTurn(async () => {
+        await renameWithRetry(tmp, saved, signal);
+        entry.given = true;
+        return turns;
+      });
+    } finally { await removeTemporary(tmp); }
+    this.cache.forget(key);
+    const labelled = this.label(ctx, projectId, media, undefined, turns, transcript => !transcript.aligning && !transcript.speakerSource);
+    entry.answer();
+    if (!labelled) throw changed();
+    return turns;
+  }
+
+  /**
+   * Put turns on a recording's transcript, as a new revision so already-open transcript pages refresh. `of`: only while
+   * that is still its transcript. False when the recording isn't the one the turns are of any more.
+   */
+  private label(ctx: Ctx, projectId: string, media: MediaAsset, of: string | undefined, turns: SpeakerTurn[], may: (transcript: Transcript) => boolean): boolean {
+    return ctx.db.transaction(() => {
+      const current = ctx.repos.projects.getMedia(media.id);
+      if (!current || current.projectId !== projectId || current.path !== media.path || speakerKey(current) !== speakerKey(media)) return false;
+      const linked = linkedTranscriptId(ctx, projectId, media.id, current.transcriptId);
+      const original = linked && (!of || linked === of) ? ctx.repos.transcripts.get(linked) : undefined;
+      if (!original || !may(original)) return true;
+      const annotated = labelTranscript(original, turns);
+      // The same labels again are no new revision. Labelling can put a word's fields in another order.
+      if (isDeepStrictEqual(JSON.parse(JSON.stringify(annotated)), JSON.parse(JSON.stringify(original)))) return true;
+      const id = newId("trs");
+      ctx.repos.transcripts.put({ ...annotated, id, projectId, createdAt: new Date().toISOString() });
+      const saved = ctx.repos.projects.putMedia(projectId, { ...current, transcriptId: id }, current.status, current.error);
+      ctx.bus.publish({ type: "media.updated", projectId, media: saved });
+      return true;
+    }, "immediate")();
+  }
+
+  private async analysed(ctx: Ctx, media: MediaAsset, decoded: DecodedRecording | undefined, asked: Asked,
     previous: Promise<void>, placed: () => void): Promise<SpeakerTurn[]> {
+    const { projectId, priority } = asked;
     // Queue in request order, even when one lookup fails. Only placement is serialized; workers still run concurrently.
     // Whatever happens before the lookup is placed, the next request is let go: it waits on this one.
     let file: string, info: Stats, pause: AbortSignal, always: AbortSignal;
@@ -357,9 +482,12 @@ export class RecordingSpeakers {
         if (Date.now() - started >= 30_000) ctx.log(`[speakers] ${media.id}: analysed in ${humanDuration(Date.now() - started)}`);
         await mkdir(dir, { recursive: true });
         await writeFile(tmp, JSON.stringify(turns));
-        signal.throwIfAborted();
-        await renameWithRetry(tmp, saved, signal);
-        return turns;
+        return await this.inTurn(async () => {
+          signal.throwIfAborted();
+          if (this.outside.get(key)?.given) return JSON.parse(await readFile(saved, "utf8")) as SpeakerTurn[];
+          await renameWithRetry(tmp, saved, signal);
+          return turns;
+        });
       } finally {
         report(null);
         await Promise.all([!reuse && removeTemporary(wav), removeTemporary(tmp), ...scratchModels(wav).map(file => removeTemporary(file))]);
@@ -372,10 +500,14 @@ export class RecordingSpeakers {
       if (pause.aborted) stop();
     }
     const cacheSignal = priority ? always : AbortSignal.any([always, pauseAbort.signal]);
-    return this.cache.get(key, async (signal) => {
+    const read = () => this.cache.get(key, async (signal) => {
       // Nobody's to wait for until a pass reads the recording, so it yields to the editor's playback meanwhile.
       return editorFirst.run(() => !this.passWaits.has(media.id) && !audioLane(ctx).focusedOn(media.id), () => analyse(signal));
-    }, { priority, signal: cacheSignal }).finally(() => pause.removeEventListener("abort", stop));
+    }, { priority, signal: cacheSignal });
+    // It waits before it takes a worker's place, so another recording's analysis isn't held.
+    const limit = outsideWait(ctx);
+    const waiting = limit !== undefined && !existsSync(saved) ? this.waitForOutside(ctx, key, asked, limit, cacheSignal) : undefined;
+    return (waiting ? waiting.then(read) : read()).finally(() => pause.removeEventListener("abort", stop));
   }
 
   /**
@@ -388,10 +520,11 @@ export class RecordingSpeakers {
    * That covers the analyses already running for the pass's project too. A pass asks for one recording's pages, then
    * the next one's minutes later, and until it asked, the second recording's analysis ran beside the first one's
    * whole scan: 3 min 24 s for the 58-minute camera recording, whose first page the pass then waited a minute for.
-   * An analysis still queued behind others isn't waited for unless a pass asked for it.
+   * An analysis still queued behind others isn't waited for unless a pass asked for it. Nor is one that waits for
+   * another program's turns: that program starts from the finished transcript, whose word times would wait for it here.
    */
   async awaitedByPass(projectId?: string): Promise<void> {
-    const asked = () => [...this.analyses].filter(([, a]) => a.priority).map(([ended]) => ended);
+    const asked = () => [...this.analyses].filter(([, a]) => a.priority && !a.outside).map(([ended]) => ended);
     await Promise.all([...asked(), ...[...this.analyses].filter(([, a]) => a.projectId === projectId && this.active.has(a.mediaId)).map(([ended]) => ended)]);
     while (asked().length) await Promise.all(asked());
   }
@@ -399,9 +532,10 @@ export class RecordingSpeakers {
   /**
    * Start finding a recording's speakers as its transcription starts, when that can run beside it. The analysis
    * needs only the audio, and a pass that begins before the transcript is done finds its first page's speakers ready.
+   * Another program that finds the speakers starts from the finished transcript, so there is nothing to wait for yet.
    */
   begin(ctx: Ctx, projectId: string, media: MediaAsset): void {
-    if (!this.beside || ctx.settings().transcription.provider === "none" || (!media.hasAudio && media.kind !== "audio")) return;
+    if (!this.beside || outsideWait(ctx) !== undefined || ctx.settings().transcription.provider === "none" || (!media.hasAudio && media.kind !== "audio")) return;
     const pause = ctx.mediaSignal(projectId);
     void ctx.track(this.turns(ctx, projectId, media).catch(err => {
       if (!pause.aborted && !ctx.mediaSignal(projectId).aborted) ctx.log(`[speakers] ${media.id}: ${err instanceof Error ? err.message : err}`);
@@ -429,18 +563,7 @@ export class RecordingSpeakers {
     const stop = awaited ? ctx.projectSignal(projectId) : ctx.mediaSignal(projectId);
     const job = ctx.track((async () => {
       const turns = await this.turns(ctx, projectId, media, decoded, awaited);
-      ctx.db.transaction(() => {
-        const current = ctx.repos.projects.getMedia(media.id);
-        if (!current || current.projectId !== projectId || current.path !== media.path || speakerKey(current) !== speakerKey(media)) return;
-        if (linkedTranscriptId(ctx, projectId, media.id, current.transcriptId) !== t.id) return;
-        const original = ctx.repos.transcripts.get(t.id);
-        if (!original || !canLabel(original)) return;
-        const annotated = labelTranscript(original, turns);
-        const id = newId("trs");
-        ctx.repos.transcripts.put({ ...annotated, id, projectId, createdAt: new Date().toISOString() });
-        const saved = ctx.repos.projects.putMedia(projectId, { ...current, transcriptId: id }, current.status, current.error);
-        ctx.bus.publish({ type: "media.updated", projectId, media: saved });
-      }, "immediate")();
+      this.label(ctx, projectId, media, t.id, turns, canLabel);
       this.retryAfter.delete(key);
       this.retryFailures.delete(key);
     })().catch(err => {

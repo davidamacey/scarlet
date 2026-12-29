@@ -633,6 +633,9 @@ const LOOKUP_INDEXES: Record<string, string> = {
   tasks_by_revised_cut: "ON tasks(project_id, json_extract(json, '$.context.changeId')) WHERE json_extract(json, '$.context.cutIndex') IS NOT NULL",
   tasks_by_resume_root: "ON tasks(json_extract(json, '$.resumeRootId')) WHERE json_extract(json, '$.resumeRootId') IS NOT NULL",
   changes_state: "ON changes(state)",
+  // A page of a project's edits, newest first (`ChangesRepo.page`). Only a query that repeats the condition can use it, so
+  // the others keep their plans.
+  changes_pages: "ON changes(project_id, created_at, id) WHERE created_at > ''",
   renders_export: "ON renders(created_at) WHERE json_extract(json, '$.export.owner') IS NOT NULL",
   renders_owed: `ON renders(project_id) WHERE ${OWED_RENDER}`,
   // The files finished renders were saved to. Cleanup matches a whole folder of them, so it needs no record's text.

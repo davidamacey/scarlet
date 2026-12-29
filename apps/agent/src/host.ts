@@ -875,6 +875,7 @@ export class AgentHost {
       stallMs,
       env,
       providers: this.config.providers,
+      context: this.config.context,
       onUsage: snapshot => liveUsage.update(snapshot, priorUsage),
       onQuota: quota => this.applyLiveQuota(task.agent, quota),
       onCodexFallback: reason => this.log(`[host] codex-fallback ${identity} reason=${reason}`),

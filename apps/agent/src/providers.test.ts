@@ -1,11 +1,11 @@
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { detect, formatAvailability, type ExecFn } from "./detect.js";
 import { claimableAgents } from "./host.js";
 import {
-  detectCustom, detectLmStudio, detectOllama, detectOpenRouter, detectProviders, normalizeHost, parallelLimits, providerRunEnv, resolveProviders,
+  contextEnv, detectCustom, detectLmStudio, detectOllama, detectOpenRouter, detectProviders, normalizeHost, parallelLimits, providerRunEnv, resolveProviders,
   type FetchFn,
 } from "./providers.js";
 import { buildClaudeCommand, runAgent, RUNNERS, runnerFor } from "./runners/index.js";
@@ -454,6 +454,74 @@ echo '{"type":"result","subtype":"success","result":"Done."}'
     expect(await readFile(received, "utf8")).toBe("https://gateway.example custom");
     expect(await send(CUSTOM, "paired")).toMatchObject({ ok: true });
     expect(await readFile(received, "utf8")).toBe(`${CUSTOM} paired`);
+  });
+
+  it("sizes a model's context by its own entry, then its provider's, and leaves out what Claude Code wouldn't take", () => {
+    const said: string[] = [];
+    const sizes = { custom: { contextTokens: 32_768, compactTokens: 120_000, models: { "sample-large": { contextTokens: 262_144 }, "sample-odd": { contextTokens: -1, compactTokens: 50_000 } } },
+      claude: { contextTokens: 32_768, models: { "sample-small": { compactTokens: 100_000 } } } };
+    const env = (agent: string, model?: string) => contextEnv(sizes, agent, model, line => said.push(line));
+    expect(env("custom", "sample-any")).toEqual({ CLAUDE_CODE_MAX_CONTEXT_TOKENS: "32768", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "120000" });
+    expect(env("custom", "sample-large")).toEqual({ CLAUDE_CODE_MAX_CONTEXT_TOKENS: "262144", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "120000" });
+    expect(said).toEqual([]);
+    expect(env("custom", "sample-odd")).toEqual({});
+    expect(said).toEqual(["contextTokens for sample-odd ignored: it must be a whole number above 0", "compactTokens for sample-odd ignored: it must be a whole number of at least 100000"]);
+    // Claude Code knows the size of Claude's own models, and takes no other for them.
+    expect([env("claude", "sample-small"), env("claude", "sample-any"), env("claude")]).toEqual([{ CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000" }, {}, {}]);
+    expect([env("ollama", "sample-any"), contextEnv(undefined, "custom", "sample-any")]).toEqual([{}, {}]);
+  });
+
+  it.skipIf(process.platform === "win32")("gives a run its model's context sizes, over the user's own, and keeps Claude's long prompt cache", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-context-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const bin = join(dir, "claude");
+    await writeFile(bin, `#!/bin/sh\nenv > "${dir}/env"\nprintf '%s\\n' "$@" > "${dir}/args"\ncat > /dev/null\necho '{"type":"result","subtype":"success","result":"Done."}'\n`, { mode: 0o755 });
+    const run = async (opts: Partial<RunAgentOptions>) => {
+      expect(await runAgent({ agent: "claude", systemPrompt: "SYS", instruction: "x", cwd: dir, bin, extendedCacheTtl: true, mcp: { command: "node", args: [], env: {} }, onEvent: () => {},
+        env: { PATH: process.env.PATH, CLAUDE_CODE_AUTO_COMPACT_WINDOW: "500000" }, ...opts })).toMatchObject({ ok: true });
+      const args = (await readFile(join(dir, "args"), "utf8")).split("\n");
+      const env = Object.fromEntries((await readFile(join(dir, "env"), "utf8")).split("\n").map(line => line.split("=") as [string, string]));
+      return { env, settings: JSON.parse(args[args.indexOf("--settings") + 1]!).env as Record<string, string> | undefined };
+    };
+    const context = { custom: { contextTokens: 32_768 }, claude: { models: { "sample-small": { compactTokens: 100_000 } } } };
+    const small = await run({ model: "sample-small", context });
+    expect(small.settings).toEqual({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000" });
+    expect(small.env).toMatchObject({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000", ENABLE_PROMPT_CACHING_1H: "1" });
+    // Another model of Claude's runs as it did.
+    const large = await run({ model: "sample-large", context });
+    expect([large.settings, large.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW]).toEqual([undefined, "500000"]);
+    const custom = await run({ agent: "custom", model: "sample-local", context, providers: { custom: { url: CUSTOM } } });
+    expect(custom.settings).toMatchObject({ ANTHROPIC_BASE_URL: CUSTOM, CLAUDE_CODE_MAX_CONTEXT_TOKENS: "32768" });
+    expect(custom.env).toMatchObject({ ANTHROPIC_BASE_URL: CUSTOM, CLAUDE_CODE_MAX_CONTEXT_TOKENS: "32768" });
+  });
+
+  it.skipIf(process.platform === "win32")("closes the folders the host names to the shell and file tools of a request", async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), "scarlet-closed-")));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const cwd = join(dir, "tasks", "t1"), bin = join(dir, "claude");
+    await mkdir(cwd, { recursive: true });
+    await mkdir(join(dir, "real"));
+    await symlink(join(dir, "real"), join(dir, "linked"));
+    await writeFile(bin, `#!/bin/sh\nenv > "${dir}/env"\nprintf '%s\\n' "$@" > "${dir}/args"\ncat > /dev/null\necho '{"type":"result","subtype":"success","result":"Done."}'\n`, { mode: 0o755 });
+    const run = (SCARLET_DENY_READ: string | undefined, workspace: RunAgentOptions["workspace"] | null = { readDirs: [] }) => runAgent({ agent: "claude", systemPrompt: "SYS", instruction: "x", cwd, bin, workspace: workspace ?? undefined,
+      mcp: { command: "node", args: [], env: {} }, onEvent: () => {}, env: { PATH: process.env.PATH, ...(SCARLET_DENY_READ && { SCARLET_DENY_READ }) } });
+    const settings = async () => { const args = (await readFile(join(dir, "args"), "utf8")).split("\n"); return JSON.parse(args[args.indexOf("--settings") + 1]!); };
+    expect(await run(undefined)).toMatchObject({ ok: true });
+    const plain = await settings();
+    expect(await run([join(dir, "app.sqlite"), "", join(dir, "linked")].join(delimiter))).toMatchObject({ ok: true });
+    const closed = [join(dir, "app.sqlite"), join(dir, "linked"), join(dir, "real")];
+    const { sandbox, permissions } = await settings();
+    expect(sandbox.filesystem.denyRead).toEqual([...plain.sandbox.filesystem.denyRead, ...closed]);
+    expect(permissions.deny).toEqual([...plain.permissions.deny, ...closed.flatMap(path => [`Read(/${path})`, `Read(/${path}/**)`, `Edit(/${path})`, `Edit(/${path}/**)`])]);
+    expect(await readFile(join(dir, "env"), "utf8")).not.toContain("SCARLET_DENY_READ");
+    // A list that can't be kept starts no run: it would have what the host meant to close. Nor does one that closes the task's own folder.
+    await rm(join(dir, "args"));
+    for (const bad of ["library/app.sqlite", join(dir, "*.sqlite"), join(dir, "tasks"), dir, "/"]) {
+      expect(await run(bad), bad).toMatchObject({ ok: false, error: expect.stringContaining("SCARLET_DENY_READ") });
+    }
+    await expect(readFile(join(dir, "args"))).rejects.toMatchObject({ code: "ENOENT" });
+    // A side check has no shell or file tools to close them to.
+    expect(await run(join(dir, "tasks"), null)).toMatchObject({ ok: true });
   });
 
   it.skipIf(process.platform === "win32")("runs Claude Code with the provider's environment and without Claude's effort or fast mode", async () => {

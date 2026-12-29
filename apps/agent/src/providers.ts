@@ -7,7 +7,7 @@
  */
 import { isIPv4 } from "node:net";
 import { AGENT_LABEL, PROVIDER_DEFAULT_URL, sideCheckSlots, type AgentAvailability, type AgentId, type ExtraProvider } from "@scarlet/shared";
-import type { ProvidersConfig } from "./config.js";
+import type { ContextConfig, ProvidersConfig } from "./config.js";
 import { MODEL_ID } from "./modelCatalog.js";
 import { inputModalities } from "./inputModalities.js";
 
@@ -107,6 +107,25 @@ export function resolveProviders(config: ProvidersConfig | undefined, env: NodeJ
     openrouter: { url: PROVIDER_DEFAULT_URL.openrouter, ...(apiKey ? { apiKey } : {}), disabled: config?.openrouter?.disabled === true },
     custom: { ...(customUrl ? { url: customUrl } : {}), ...(customKey ? { apiKey: customKey } : {}), disabled: config?.custom?.disabled === true },
   };
+}
+
+/** The lowest `CLAUDE_CODE_AUTO_COMPACT_WINDOW` Claude Code takes. */
+const LEAST_COMPACT_TOKENS = 100_000;
+
+/**
+ * The sizes agent.json gives a run's model, as Claude Code reads them. A model it doesn't recognise takes
+ * `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and is compacted within it. For Claude's own that variable only counts with compaction
+ * off, so their runs aren't given it. A size it wouldn't take is left out and said in the host's log.
+ */
+export function contextEnv(config: ContextConfig | undefined, agent: string, model: string | undefined, log?: (line: string) => void): Record<string, string> {
+  const every = config?.[agent], own = model && every?.models && Object.hasOwn(every.models, model) ? every.models[model] : undefined;
+  const size = (key: "contextTokens" | "compactTokens", least: number) => {
+    const value = own?.[key] ?? every?.[key];
+    if (value === undefined || (Number.isSafeInteger(value) && value >= least)) return value;
+    log?.(`${key} for ${own?.[key] === undefined ? agent : model} ignored: it must be a whole number ${least === 1 ? "above 0" : `of at least ${least}`}`);
+  };
+  const context = agent === "claude" ? undefined : size("contextTokens", 1), compact = size("compactTokens", LEAST_COMPACT_TOKENS);
+  return { ...(context && { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(context) }), ...(compact && { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(compact) }) };
 }
 
 // -- detection --------------------------------------------------------------

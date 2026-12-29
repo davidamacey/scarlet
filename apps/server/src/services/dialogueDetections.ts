@@ -1,5 +1,5 @@
 import { elevenLabsWorkspaceRevision, selectedElevenLabsModel } from "../transcribe/elevenlabsSetup.js";
-import { labelTranscript, speakerAnalysisVersion, speakerTurnCacheVersion } from "../transcribe/speakerLabels.js";
+import { labelTranscript, speakerAnalysisVersion, speakerTurnCacheVersion, type SpeakerTurn } from "../transcribe/speakerLabels.js";
 import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -110,6 +110,15 @@ export function wordsFromPages(pages: ReadonlyArray<TimeRange & { words: readonl
     else covered.push({ start: p.start, end: p.end });
   }
   return { words, covered };
+}
+
+/** Name who speaks on a page from the whole recording's turns. `again`: the page has labels, which these replace. */
+function labelPage(media: MediaAsset, page: DialogueDetections, turns: readonly SpeakerTurn[], from: number, to: number, again = false) {
+  const windowTurns = turns.filter(t => t.end > from && t.start < to)
+    .map(t => ({ ...t, start: Math.max(from, t.start), end: Math.min(to, t.end) }));
+  page.speakerTurns = windowTurns.filter(t => t.speaker > 0);
+  page.segments = labelTranscript({ id: "window", mediaId: media.id, segments: page.segments,
+    ...(again && { speakerAnalysis: { version: speakerAnalysisVersion, count: 0 } }) }, windowTurns).segments;
 }
 
 const detectors = new WeakMap<Ctx, ReturnType<typeof dialogueDetector>>();
@@ -435,10 +444,7 @@ export function dialogueDetector(ctx: Ctx) {
     const ready = ctx.track(analyzed.then(async result => {
       try {
         const turns = await speakers;
-        const windowTurns = turns.filter(t => t.end > from && t.start < to)
-          .map(t => ({ ...t, start: Math.max(from, t.start), end: Math.min(to, t.end) }));
-        result.speakerTurns = windowTurns.filter(t => t.speaker > 0);
-        result.segments = labelTranscript({ id: "window", mediaId: media.id, segments: result.segments }, windowTurns).segments;
+        labelPage(media, result, turns, from, to);
       } catch (err) {
         signal.throwIfAborted();
         result.speakerIssue = (err as Error).message;
@@ -606,6 +612,22 @@ export function dialogueDetector(ctx: Ctx) {
       if (dropped()) return;
     }
   }
+  /** Put another program's speaker turns on a recording's saved pages, whose words stay as they were heard. */
+  async function relabel(projectId: string, media: MediaAsset, turns: readonly SpeakerTurn[]) {
+    const settings = ctx.settings().transcription;
+    if (settings.provider === "none" || !media.duration) return;
+    const { fingerprint, legacy } = await source(projectId, media, media.duration, settings);
+    ctx.db.transaction(() => {
+      const pages = ctx.db.prepare("SELECT fingerprint, start, end, result FROM dialogue_scan_pages WHERE media_id = ? AND fingerprint IN (?, ?)")
+        .all(media.id, fingerprint, legacy) as Array<TimeRange & { fingerprint: string; result: string }>;
+      const save = ctx.db.prepare("UPDATE dialogue_scan_pages SET result = ? WHERE media_id = ? AND fingerprint = ? AND start = ? AND end = ?");
+      for (const page of pages) {
+        const result = JSON.parse(page.result) as DialogueDetections;
+        labelPage(media, result, turns, page.start, page.end, true);
+        save.run(JSON.stringify(result), media.id, page.fingerprint, page.start, page.end);
+      }
+    }, "immediate")();
+  }
   /**
    * What the pages saved for a recording under the current settings read between `from` and `to`, without reading
    * any more: the verbatim words a pass saw, where the transcript tidies a restart away.
@@ -685,5 +707,5 @@ export function dialogueDetector(ctx: Ctx) {
       if (read) ctx.log(`[dialogue-scan] ${media.id}: read ${read} page${read === 1 ? "" : "s"} ahead of any pass`);
     }
   }
-  return { detect, checkpoints, start, prefetch, savedWords, scanAhead };
+  return { detect, checkpoints, start, prefetch, savedWords, scanAhead, relabel };
 }

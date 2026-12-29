@@ -28,7 +28,20 @@ export interface AgentConfig {
   models?: Partial<Record<string, string>>;
   /** The extra model providers, run through Claude Code. Each also reads its environment variable (`resolveProviders`). */
   providers?: ProvidersConfig;
+  /**
+   * How much Claude Code keeps in mind, by agent id: `claude` or an extra provider's. A model's own entry comes before
+   * its provider's. A run without any keeps Claude Code's own sizes.
+   */
+  context?: ContextConfig;
 }
+
+export interface ContextSizes {
+  /** The model's context length. Claude Code knows its own models' and takes 200,000 for one it doesn't recognise. */
+  contextTokens?: number;
+  /** Summarize the session so far once it holds this many tokens, at least 100,000. */
+  compactTokens?: number;
+}
+export type ContextConfig = Partial<Record<string, ContextSizes & { models?: Partial<Record<string, ContextSizes>> }>>;
 
 /**
  * Where the extra providers are, and whether each is switched off. A local server's address, else OLLAMA_HOST or

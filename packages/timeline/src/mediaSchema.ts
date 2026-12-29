@@ -126,6 +126,9 @@ export const TranscriptWordFix = z.object({
 });
 export type TranscriptWordFix = z.infer<typeof TranscriptWordFix>;
 
+/** What `MediaAsset.facts` holds at most: one short paragraph, since every request's prompt carries it. */
+export const MediaFacts = z.string().trim().min(1).max(400);
+
 export const MediaAsset = z.object({
   folder: MediaFolderPath.optional(),
   voiceRoles: DialogueVoiceRoles.optional(),
@@ -134,6 +137,8 @@ export const MediaAsset = z.object({
   /** Selected audio stream index or `"all"` to mix all streams. Absent means the first audio stream (`0`). */
   audioTrack: AudioTrackSelection.optional(),
   id: Id,
+  /** What a library the file came from says of it, such as where and when it was filmed. Another program's words, shown to a model as data. */
+  facts: MediaFacts.optional(),
   /** The desktop import that created this asset, retained so retrying that request returns the same file. */
   importId: z.string().uuid().optional(),
   kind: MediaKind,

@@ -228,16 +228,31 @@ export function unnamedMatrix(probe: Pick<ProbeResult, "raw" | "repairYuvTags"> 
 }
 
 /**
- * `unnamedMatrix` for a reader that has only a path. It asks for the file's headers alone, which are kept: `probeMedia`
- * reads a recording that leaves its length out to its end, and a thumbnail doesn't need that.
+ * What ffprobe says of a file, for a reader that has only a path. It asks for the headers alone, which are kept:
+ * `probeMedia` reads a recording that leaves its length out to its end, and a thumbnail doesn't need that.
  */
-export async function unnamedFileMatrix(file: string, recording?: { width?: number; height?: number }, signal?: AbortSignal) {
+async function fileHeaders(file: string, signal?: AbortSignal) {
   const bin = resolveFfprobe(), key = probeCacheKey(bin, file), known = probeCache.get(key)?.stamp;
   const stamp = probeFileStamp(await stat(file, { bigint: true }).catch(() => undefined));
   signal?.throwIfAborted();
-  const raw = await readHeaders(file, bin, key, stamp, known, signal)
+  return readHeaders(file, bin, key, stamp, known, signal)
     .catch(() => { signal?.throwIfAborted(); return undefined; });
-  return unnamedMatrix({ raw }, recording);
+}
+
+/** `unnamedMatrix` for a reader that has only a path. */
+export async function unnamedFileMatrix(file: string, recording?: { width?: number; height?: number }, signal?: AbortSignal) {
+  return unnamedMatrix({ raw: await fileHeaders(file, signal) }, recording);
+}
+
+/** Width over height of a file's picture as it is shown, turned and with its pixels' own shape; nothing when its headers don't say. */
+export async function shownAspect(file: string, signal?: AbortSignal): Promise<number | undefined> {
+  const raw = await fileHeaders(file, signal);
+  const stream = raw?.streams?.find(s => s.codec_type === "video" && !s.disposition?.attached_pic);
+  if (!stream?.width || !stream.height) return undefined;
+  const sar = parseRate(stream.sample_aspect_ratio?.replace(":", "/"));
+  const stored = stream.width / stream.height * (Number.isFinite(sar) && sar > 0 ? sar : 1);
+  const turned = Math.abs(stream.side_data_list?.find(data => data.rotation !== undefined)?.rotation ?? Number(stream.tags?.rotate)) % 180 === 90;
+  return turned ? 1 / stored : stored;
 }
 
 /** The unaltered source must carry the same picture and display properties as the compositor's square-pixel canvas. */
