@@ -555,3 +555,19 @@ it("refuses a clip whose source range is empty or runs past the end of its recor
   expect(await trim({ sourceOut: 60.02 })).toBe(201);
   expect(await refusal([{ op: "addClip", trackId: "v1", clip: { id: "card", kind: "media", mediaId: "still", timelineIn: 18, sourceIn: 0, sourceOut: 30 } }])).toBe(201);
 });
+
+it("refuses a clip turned up past +24 dB or given fades that outlast it", async () => {
+  const { right } = cutInterview();
+  // The clip plays 12–20 s of the recording: 8 s.
+  const set = (patch: object) => refusal([{ op: "updateClip", clipId: right, patch }]);
+  expect(await set({ volume: 1000 })).toBe("gain_out_of_range");
+  expect(await set({ volume: 15 })).toBe(201);
+  expect(await set({ audioFadeIn: 5, audioFadeOut: 5 })).toBe("fade_too_long");
+  expect(await set({ videoFadeIn: 9 })).toBe("fade_too_long");
+  expect(await set({ audioFadeIn: 4, audioFadeOut: 4, videoFadeIn: 2, videoFadeOut: 6 })).toBe(201);
+  // A split carries the fades onto shorter pieces: that isn't the proposal setting them.
+  const faded = await (await api("POST", `/projects/${project.id}/changes?summary=true`, { description: "Fade it", skipRender: true,
+    ops: [{ op: "updateClip", clipId: right, patch: { audioFadeIn: 3, audioFadeOut: 3 } }] })).json() as { change: Change };
+  expect((await api("POST", `/projects/${project.id}/changes?summary=true`, { description: "Split", skipRender: true, fromVersion: faded.change.toVersion,
+    ops: [{ op: "splitClip", clipId: right, at: 11 }, { op: "splitClip", clipId: right, at: 10.5 }] })).status).toBe(201);
+});

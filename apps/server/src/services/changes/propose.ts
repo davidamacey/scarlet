@@ -393,7 +393,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
   // The guard is for what the repairing model changes. A To do Scarlet leaves the editor (`fold`) changes nothing that plays.
   if (sourceTask?.context.reviewRepair && !(fold && body.ops?.every(op => op.op === "addMarker"))) guardReviewRepair(ctx, sourceTask, base, next, body.ops);
   assertMediaExists(ctx, next, base);
-  assertClipLimits(next, base, id => ctx.repos.projects.getMedia(id) ?? undefined, project.settings.fps);
+  assertClipLimits(next, base, id => ctx.repos.projects.getMedia(id) ?? undefined, project.settings.fps, body.ops?.length ? body.ops : undefined);
   assertLutsExist(ctx, project.id, next, base);
   if (!cutReasons && !fold && !body.range && sourceTask && selectedRange(sourceTask.context) && base.tracks.some(t => t.clips.length)) {
     const anchor = sourceTask.context;
