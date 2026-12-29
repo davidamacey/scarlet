@@ -39,7 +39,7 @@ export function timelineDuration(timeline: Timeline): number {
 export const MAX_TIMELINE_SECONDS = 24 * 60 * 60;
 const MAX_PLAN_ENTRIES = 50_000;
 export class TimelinePlanningError extends RangeError {}
-const durationLimit = "A Scarlet timeline can be up to 24 hours long.";
+export const durationLimit = "A Scarlet timeline can be up to 24 hours long.";
 const planLimit = "This timeline needs too many playback sections. Split it into shorter timelines.";
 const hasFootage = (track: Track) => track.clips.some(c => c.kind === "media" && c.enabled !== false);
 /** The main picture: the first video track with footage, else the first audio track. */
@@ -314,17 +314,6 @@ export function sourceClockAnchors(timeline: Timeline, seconds: number, limit = 
     out.push(...clipAnchors);
   }
   return out;
-}
-
-/**
- * Shared by the cut player, the playback endpoint and the background preview encoder. Sections of about 4 s start
- * where the main picture's source clock crosses a multiple of 4 s, so approving a cut re-renders only the sections
- * around it: the ones after it cover the same footage as before and keep their cached renders.
- */
-export function planPlaybackSegments(project: Pick<Project, "settings">, timeline: Timeline): TimeRange[] {
-  const duration = timelineDuration(timeline);
-  if (!Number.isFinite(duration) || duration > MAX_TIMELINE_SECONDS) throw new TimelinePlanningError(durationLimit);
-  return planSegments(project, timeline, 4, duration, sourceClockAnchors(timeline, 4));
 }
 
 /**

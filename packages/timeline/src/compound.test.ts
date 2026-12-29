@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  applyOps, changedSpots, clipEnd, createProject, compoundTimeline, contentHash, diffTimelines, emptyTimeline, findClip, flattened, handoffLosses, makeMediaClip, mergeSave, planTransitions,
+  applyOps, changedSpots, clipEnd, createProject, compoundTimeline, contentHash, diffTimelines, emptyTimeline, findClip, flattened, handoffLosses, makeMediaClip, mergeSave, planPlaybackSegments, planTransitions,
   replayHistoryEdit, replayOps, sameContent, timelineDuration, timelineMediaIds, toEdl, toFcpxml, toOtio, toPremiereXml, Track, usedMedia, WritableTimeline, type HandoffSource, type MediaClip, type Timeline, type TimelineOp,
 } from "./index.js";
 
@@ -51,6 +51,16 @@ describe("making a compound clip", () => {
     const [a, b, logo] = flattened(made(["a", "b", "logo"], before)).tracks.flatMap(t => t.clips).filter(c => c.id.startsWith("group/"));
     expect([a, b, logo].map(c => [c!.id, c!.timelineIn, clipEnd(c!)])).toEqual([["group/a", 0, 4], ["group/b", 4, 8], ["group/logo", 3, 5]]);
     expect(changedSpots(before, made(["a", "b", "logo"], before))).toEqual([]);
+  });
+
+  it("is cut into the same sections to play as the clips inside it", () => {
+    // The player plans them from the saved timeline and the engine from the one it draws: a section only one has is refused.
+    const { settings } = createProject("p", {}), before = scene();
+    before.tracks[0]!.clips = [makeMediaClip("cam", 0, 3, 0, { id: "a" }), makeMediaClip("cam", 5, 8, 3, { id: "b" }), makeMediaClip("cam", 1, 3, 6, { id: "c" })];
+    before.tracks[1]!.clips = [{ ...before.tracks[1]!.clips[0]!, timelineIn: 4 }];
+    const tl = made(["b", "c", "logo"], before), sections = planPlaybackSegments({ settings }, tl);
+    expect(sections).toEqual(planPlaybackSegments({ settings }, flattened(tl)));
+    expect(sections).toEqual(planPlaybackSegments({ settings }, before));
   });
 
   it("lasts as long as it is on the timeline, shown or not", () => {

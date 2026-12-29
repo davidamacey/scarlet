@@ -8,6 +8,7 @@ export { cutsOut, pictureMedia } from "./subjectMask.js";
 export * from "./projectSchema.js";
 export * from "./changeSchema.js";
 export * from "./time.js";
+export { planPlaybackSegments } from "./playbackSegments.js";
 export { SOUND_EFFECTS } from "./audible.js";
 export * from "./speedRamp.js";
 export { firstIndex, firstIndexBy, indexBySource, intervalCandidates } from "./intervals.js";
