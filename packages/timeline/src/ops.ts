@@ -486,7 +486,7 @@ function applyStep(tl: Timeline, op: TimelineOp, splitId = freshClipId, batch?: 
       const patch = { ...op.patch };
       delete patch.id;
       delete patch.kind;
-      const original = found.track.clips[found.index]!;
+      const original = found.track.clips[found.index]!, before: Record<string, unknown> = original;
       const next: Record<string, unknown> = { ...original, ...patch };
       // A null transition takes the transition off: the join is a straight cut again.
       if (next.transitionIn === null) delete next.transitionIn;
@@ -494,6 +494,8 @@ function applyStep(tl: Timeline, op: TimelineOp, splitId = freshClipId, batch?: 
       if (next.splitEdit === null) delete next.splitEdit;
       // A null mask, keyframes, speed ramp, blend mode, reverse, or freeze frame takes it off.
       if (next.mask === null) delete next.mask;
+      // So does a null subject mask, or another file without a mask of its own: a mask follows one file's subject.
+      if (next.subjectMask === null || (next.mediaId !== before.mediaId && !Object.hasOwn(patch, "subjectMask"))) delete next.subjectMask;
       if (next.keyframes === null) delete next.keyframes;
       if (next.sphericalCamera === null) delete next.sphericalCamera;
       if (next.opacityKeyframes === null) delete next.opacityKeyframes;
