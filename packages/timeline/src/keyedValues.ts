@@ -1,6 +1,7 @@
-import type { ColorClip, MediaClip } from "./timelineSchema.js";
-import { eased } from "./easing.js";
+import type { ColorClip, Effect, MediaClip } from "./timelineSchema.js";
+import { eased, type KeyframeEase } from "./easing.js";
 import { firstIndexBy } from "./intervals.js";
+import { lineTimes } from "./volume.js";
 
 /**
  * A clip's opacity `time` seconds from its start: its `opacity`, times its keyframes' there. Before the first keyframe
@@ -9,14 +10,52 @@ import { firstIndexBy } from "./intervals.js";
 export function opacityAt(clip: Pick<MediaClip | ColorClip, "opacity" | "opacityKeyframes">, time: number): number {
   const keys = clip.opacityKeyframes;
   if (!keys?.length) return clip.opacity;
+  return clip.opacity * keyedAt(keys.map(key => ({ ...key, value: key.opacity })), time);
+}
+
+/** The value keys give at `time`: the first's before them, the last's after, and between two as the earlier's ease says. */
+function keyedAt(keys: readonly { time: number; value: number; ease: KeyframeEase }[], time: number): number {
   const sorted = [...keys].sort((a, b) => a.time - b.time);
-  if (time <= sorted[0]!.time) return clip.opacity * sorted[0]!.opacity;
+  if (time <= sorted[0]!.time) return sorted[0]!.value;
   const i = firstIndexBy(sorted, key => key.time > time);
-  if (i === sorted.length) return clip.opacity * sorted.at(-1)!.opacity;
+  if (i === sorted.length) return sorted.at(-1)!.value;
   const a = sorted[i - 1]!, b = sorted[i]!;
-  return clip.opacity * (a.opacity + (b.opacity - a.opacity) * eased(a.ease, (time - a.time) / (b.time - a.time)));
+  return a.value + (b.value - a.value) * eased(a.ease, (time - a.time) / (b.time - a.time));
+}
+
+/** An effect setting's value `time` seconds from its clip's start, when keyframes move it; undefined when none do. */
+export function effectValueAt(effect: Pick<Effect, "keyframes">, param: string, time: number): number | undefined {
+  const keys = effect.keyframes?.[param];
+  return keys?.length ? keyedAt(keys, time) : undefined;
+}
+
+/** Whether keyframes move any setting of an enabled effect. */
+export const hasEffectKeys = (effects: readonly Effect[] | undefined) =>
+  !!effects?.some(effect => effect.enabled !== false && Object.values(effect.keyframes ?? {}).some(keys => keys.length));
+
+/** Effects whose keyframes are timed from a start that moved `moved` seconds later (earlier when negative). */
+export function effectsFromStart(effects: readonly Effect[], moved: number): Effect[] {
+  return effects.map(effect => !effect.keyframes ? effect : {
+    ...effect,
+    keyframes: Object.fromEntries(Object.entries(effect.keyframes).map(([param, keys]) => [param, keys.map(key => ({ ...key, time: key.time - moved }))])),
+  });
 }
 
 /** A clip that is less than fully opaque somewhere, by its opacity or its keyframes. */
 export const seeThrough = (clip: Pick<MediaClip | ColorClip, "opacity" | "opacityKeyframes">) =>
   clip.opacity < 1 || !!clip.opacityKeyframes?.some(key => key.opacity < 1);
+
+/**
+ * A picture's opacity from its start to `length` seconds as straight lines between points, for an app that draws a
+ * moving opacity only that way (`lineTimes`): its opacity, its keyframes and its fades, each point what Scarlet shows
+ * there. Empty when no keyframes move it, where the app's own fades say it all.
+ */
+export function opacityLines(clip: Pick<MediaClip | ColorClip, "opacity" | "opacityKeyframes"> & Partial<Pick<MediaClip, "videoFadeIn" | "videoFadeOut">>,
+  length: number, gap: number): { time: number; opacity: number }[] {
+  const keys = [...clip.opacityKeyframes ?? []].sort((a, b) => a.time - b.time);
+  if (!keys.length || length <= 0) return [];
+  const fadeIn = Math.min(length, clip.videoFadeIn ?? 0), fadeOut = Math.min(length, clip.videoFadeOut ?? 0);
+  const times = new Set([...lineTimes(keys, 0, length, gap), ...fadeIn ? [fadeIn] : [], ...fadeOut ? [length - fadeOut] : []]);
+  const faded = (t: number) => (fadeIn ? Math.min(1, t / fadeIn) : 1) * (fadeOut ? Math.min(1, (length - t) / fadeOut) : 1);
+  return [...times].sort((a, b) => a - b).map(time => ({ time, opacity: opacityAt(clip, time) * faded(time) }));
+}

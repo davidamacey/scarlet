@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createProject, makeMediaClip, type Timeline } from "@scarlet/timeline";
+import { createProject, makeMediaClip, type Effect, type Timeline } from "@scarlet/timeline";
 import { buildFilterGraph } from "./graph.js";
 import { FFMPEG_BASE_ARGS, resolveFfmpeg, runCapture } from "./exec.js";
 import { segmentKey } from "./segmentKey.js";
@@ -296,5 +296,79 @@ describe("opacity keyframes", () => {
     });
     const key = (opacity: number) => segmentKey(project, timeline(opacity), { start: 0, end: 2 }, { quality: "preview", height: 180 });
     expect(key(0.5)).not.toBe(key(1));
+  });
+});
+
+describe("effect keyframes", () => {
+  /** Red from 1 s to 3 s, losing its colour over its first second, as a photo, a video, a zooming photo or a held frame. */
+  const greying = async (top: "photo" | "video" | "zooming" | "held", effect?: Effect[]) => {
+    const project = createProject("EffectKeys", { width: 160, height: 160, fps: 10, aspect: "custom" });
+    if (top === "photo" || top === "zooming") {
+      project.media = [{ id: "r", kind: "image", name: "red.png", path: "red.png", width: 160, height: 160, hasAudio: false, hasAlpha: false }];
+    } else {
+      await runCapture(resolveFfmpeg(), [...FFMPEG_BASE_ARGS, "-y", "-f", "lavfi", "-i", "color=c=#ff0000:s=160x160:r=10:d=4",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", path.join(dir, "red.mp4")]);
+      project.media = [{ id: "r", kind: "video", name: "red.mp4", path: "red.mp4", ...probeToAssetFields(await probeMedia(path.join(dir, "red.mp4"))) }];
+    }
+    const effects = effect ?? [{ type: "saturation", params: { value: 1 }, enabled: true,
+      keyframes: { value: [{ time: 0, value: 1, ease: "linear" as const }, { time: 1, value: 0, ease: "linear" as const }] } }];
+    const clip = makeMediaClip("r", 0, 2, 1, {
+      effects,
+      ...(top === "zooming" && { keyframes: [{ time: 0, transform: { scale: 1 }, ease: "linear" as const }, { time: 2, transform: { scale: 1.2 }, ease: "linear" as const }] }),
+      ...(top === "held" && { freezeFrame: true }),
+    });
+    const timeline: Timeline = {
+      version: "v1", parent: null, projectId: project.id, name: "Main", background: "#000000", markers: [],
+      tracks: [{ id: "v1", kind: "video", name: "V", muted: false, hidden: false, clips: [clip] }],
+    };
+    return { project, timeline };
+  };
+  /** How much redder than green the middle of a frame is: 255 for full red, 0 for grey. */
+  const colour = (rgb: Buffer, frame: number) => {
+    const [r, g] = sampleRgb(rgb, 160, 160, frame, 80, 80);
+    return r - g;
+  };
+
+  for (const top of ["photo", "video", "zooming", "held"] as const) {
+    it(`move a ${top}'s saturation from its own start, wherever the section begins`, async () => {
+      const { project, timeline } = await greying(top);
+      const whole = await renderRgb(project, timeline, 1, 2.1);
+      expect(colour(whole.rgb, 0)).toBeGreaterThan(180);
+      expect(colour(whole.rgb, 5)).toBeGreaterThan(50);
+      expect(colour(whole.rgb, 5)).toBeLessThan(160);
+      expect(colour(whole.rgb, 10)).toBeLessThan(12);
+      // A section that starts halfway through the change picks it up there.
+      const later = await renderRgb(project, timeline, 1.5, 2.1);
+      expect(Math.abs(colour(later.rgb, 0) - colour(whole.rgb, 5))).toBeLessThan(10);
+      expect(colour(later.rgb, 5)).toBeLessThan(12);
+    });
+  }
+
+  it("move a vignette and the settings of a colour adjustment", async () => {
+    const { project, timeline } = await greying("video", [
+      { type: "vignette", params: {}, enabled: true, keyframes: { amount: [{ time: 0, value: 0.01, ease: "linear" }, { time: 1, value: 1, ease: "linear" }] } },
+      { type: "color", params: { saturation: 1 }, enabled: true, keyframes: { brightness: [{ time: 0, value: 0, ease: "hold" }, { time: 1, value: -1, ease: "linear" }] } },
+    ]);
+    const { rgb } = await renderRgb(project, timeline, 1, 2.1);
+    const corner = (frame: number) => sampleRgb(rgb, 160, 160, frame, 4, 4)[0];
+    const middle = (frame: number) => sampleRgb(rgb, 160, 160, frame, 80, 80)[0];
+    // The corner darkens as the vignette grows, while the brightness holds until its key at 1 s darkens the picture.
+    expect(corner(0)).toBeGreaterThan(200);
+    expect(corner(9)).toBeLessThan(corner(0) - 40);
+    expect(middle(9)).toBeGreaterThan(240);
+    expect(middle(10)).toBeLessThan(middle(9) - 50);
+  });
+
+  it("give a different section key when they change", () => {
+    const project = createProject("EffectKeysKey", { width: 160, height: 160, fps: 10, aspect: "custom" });
+    project.media = [{ id: "r", kind: "image", name: "red.png", path: "red.png", width: 160, height: 160, hasAudio: false, hasAlpha: false }];
+    const timeline = (value: number): Timeline => ({
+      version: "v1", parent: null, projectId: project.id, name: "Main", background: "#000000", markers: [],
+      tracks: [{ id: "v0", kind: "video", name: "V", muted: false, hidden: false, clips: [makeMediaClip("r", 0, 2, 0, {
+        effects: [{ type: "brightness", params: {}, enabled: true, keyframes: { value: [{ time: 1, value, ease: "linear" }] } }],
+      })] }],
+    });
+    const key = (value: number) => segmentKey(project, timeline(value), { start: 0, end: 2 }, { quality: "preview", height: 180 });
+    expect(key(0.5)).not.toBe(key(0.2));
   });
 });

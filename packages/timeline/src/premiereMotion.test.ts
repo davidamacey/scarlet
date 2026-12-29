@@ -118,3 +118,18 @@ describe("Premiere opacity", () => {
     expect([frames[0], frames.at(-1)]).toEqual([300, 420]);
   });
 });
+
+describe("Premiere opacity keyframes", () => {
+  it("follow eased keys in straight pieces, times the clip's opacity and its fades", () => {
+    const xml = exportMotion({ opacity: 0.8, videoFadeOut: 1, opacityKeyframes: [{ time: 1, opacity: 0, ease: "easeIn" }, { time: 2, opacity: 1, ease: "linear" }] });
+    const keys = [...parameter(xml, "opacity").matchAll(/<when>(\d+)<\/when><value>([\d.]+)<\/value>/g)].map(m => [Number(m[1]), Number(m[2])]);
+    expect(keys[0]).toEqual([300, 0]);
+    expect(keys.find(([when]) => when === 360)).toEqual([360, 80]);
+    expect(keys.find(([when]) => when === 390)).toEqual([390, 80]);
+    expect(keys.at(-1)).toEqual([420, 0]);
+    // Easing in, the opacity is still low halfway between the keys.
+    const half = keys.find(([when]) => when === 345)!;
+    expect(half[1]).toBeLessThan(30);
+    expect(keys.length).toBeGreaterThan(6);
+  });
+});

@@ -353,7 +353,8 @@ export interface ExportAndTaskToolsDeps {
   startedAt?: string;
   task?: Task;
   agent?: AgentId | string;
-  getHeader(): Promise<{ project: { head?: string | null } }>;
+  /** The project as the session sees it: its head, and the mix it works on, which titles an exported file. */
+  getProject(): Promise<{ project: { head?: string | null; branch?: string } }>;
   artifactDir(): Promise<string> | string;
   postEvent(ev: Omit<TaskEvent, "taskId">): Promise<{ posted: boolean; error?: string }>;
   /** Told each file `export_otio` wrote, which the editor is given by its path. */
@@ -374,7 +375,7 @@ const ACTIVITY = /^\p{L}[\p{L}’-]*(?: \p{L}[\p{L}’-]*)?$/u;
 
 /** Registers export_otio, task events, and skills/learnings (immediately after registerGraphics). */
 export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
-  const { tool, client, projectId, taskId, startedAt, task, agent, getHeader, artifactDir, exported, postEvent, taskModels, waitLeft } = deps;
+  const { tool, client, projectId, taskId, startedAt, task, agent, getProject, artifactDir, exported, postEvent, taskModels, waitLeft } = deps;
 
   tool(
     "export_otio",
@@ -382,12 +383,14 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
     { version: z.string().optional(), path: z.string().optional().describe("Destination file path; default <workDir>/exports/<version>.otio") },
     async ({ version, path }) => {
       let v = version;
+      // Mixes can share a version: the file is titled after the one this session works on.
+      const { project } = await getProject();
       if (!v || v === "head") {
-        const detail = await getHeader();
-        if (!detail.project.head) throw new Error("project has no head version to export");
-        v = detail.project.head;
+        if (!project.head) throw new Error("project has no head version to export");
+        v = project.head;
       }
-      const otio = await client.get<unknown>(`/projects/${projectId}/versions/${apiPathId(v)}/export.otio`);
+      const mix = project.branch ? `?branch=${encodeURIComponent(project.branch)}` : "";
+      const otio = await client.get<unknown>(`/projects/${projectId}/versions/${apiPathId(v)}/export.otio${mix}`);
       const dest = await writeArtifact(await artifactDir(), path ?? join("exports", `${sanitize(v)}.otio`), JSON.stringify(otio, null, 2));
       exported?.(dest);
       return json({ path: dest, version: v });

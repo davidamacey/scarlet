@@ -997,6 +997,17 @@ describe("native picture composition", () => {
     expect(reasons).toEqual(Array(4).fill("HDR or log"));
   });
 
+  it("leaves a clip whose effect settings move to the graph, which works them out for every frame as the export does", async () => {
+    on("darwin");
+    const saturation = (keyframes?: Record<string, Array<{ time: number; value: number; ease: "linear" }>>) =>
+      makeMediaClip("camera", 0, 1, 0, { effects: [{ type: "saturation", params: { value: 0.5 }, enabled: true, ...(keyframes && { keyframes }) }] });
+    const reasons: string[] = [];
+    expect(await fixture(saturation()).plan({ onFallback: reason => reasons.push(reason) })).toBeDefined();
+    const moving = saturation({ value: [{ time: 0, value: 1, ease: "linear" }, { time: 1, value: 0, ease: "linear" }] });
+    expect(await fixture(moving).plan({ onFallback: reason => reasons.push(reason) })).toBeUndefined();
+    expect(reasons).toEqual(["effect keyframes"]);
+  });
+
   describe("a recording whose pictures come at no even rate", () => {
     /** A phone's clock: ticks early or late, and pictures that never came. The screen's: nothing new for most of a second. A camera's, in whole milliseconds. */
     const clocks = { phone: "settb=1/600,setpts='floor((N+floor((N+11)/16))*20.4)+mod(N*7,3)'", screen: "settb=1/600,setpts='N*20+400*floor(N/9)'",

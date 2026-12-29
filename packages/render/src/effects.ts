@@ -9,6 +9,7 @@ export { escapeFilterPath } from "./filterPath.js";
 import { fileInDirectory, missingInDirectory } from "./assetPath.js";
 import { parseColor, type Effect } from "@scarlet/timeline";
 import { fnum } from "./exec.js";
+import { keyframeExpr } from "./graphTransform.js";
 import { colorBalanceFilter } from "./colorBalance.js";
 import { gradeFilter, type GradeClock } from "./grade.js";
 import { voiceModelFile } from "./voiceModel.js";
@@ -38,6 +39,8 @@ export interface EffectContext {
   still?: boolean;
   /** An HDR picture that stays HDR, in ten bits, with no transparency of its own: on that, FFmpeg can lay a region right only in eight. */
   tenBit?: boolean;
+  /** The keyframes of the effect being built, by setting, timed in the clip's seconds (`setting`). */
+  keyframes?: Effect["keyframes"];
   warn: (message: string) => void;
 }
 
@@ -66,7 +69,7 @@ function registerStaticVideo(type: string, build: EffectBuilder): void {
 export function staticOnStill(effects: readonly Effect[]): boolean {
   return effects.every(effect => {
     const registered = registry.get(effect.type);
-    return effect.enabled === false || registered?.kind !== "video" || registered.staticOnStill;
+    return effect.enabled === false || registered?.kind !== "video" || registered.staticOnStill && !Object.keys(effect.keyframes ?? {}).length;
   });
 }
 
@@ -172,6 +175,24 @@ function pick(params: Record<string, unknown>, keys: string[], fallback: number)
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/**
+ * A setting as its filter takes it: the number, kept between `lo` and `hi` and then `shaped`, or, where keyframes move
+ * it (`KEYABLE_EFFECT_PARAMS`), an expression of `t` that each key's value goes into the same way. While a clip has
+ * effects the graph keeps its pictures on the clip's own clock (`videoClockStart`), so `t` is the clip's second. Its
+ * filter has to work the expression out for every frame (`eval=frame`; `perFrame`).
+ */
+function setting(p: Record<string, unknown>, ctx: EffectContext, param: string, names: string[], fallback: number, lo: number, hi: number,
+  shaped = (v: number) => v): string {
+  const keys = ctx.keyframes?.[param];
+  if (!keys?.length) return fnum(shaped(clamp(pick(p, names, fallback), lo, hi)));
+  const points = [...keys].sort((a, b) => a.time - b.time).map(key => ({ time: key.time, value: shaped(clamp(key.value, lo, hi)), ease: key.ease }));
+  return `'${keyframeExpr(points, "t")}'`;
+}
+
+/** The option that has a filter work its settings out again for every frame, where keyframes move one. */
+const perFrame = (ctx: EffectContext) => Object.keys(ctx.keyframes ?? {}).length ? ":eval=frame" : "";
+
 const dbToLinear = (db: number) => Math.pow(10, db / 20);
 
 /** The limit a measured loudness ends on: its lookahead and release, in ms. */
@@ -243,7 +264,8 @@ export function effectFilters(effects: Effect[] | undefined, kind: EffectKind, c
     if (reg.kind !== kind) continue;
     // Only the first video filter can assume the original source format. A previous effect
     // may already have switched to RGB, even when the recording itself is YUV.
-    const f = reg.build(e.params ?? {}, (out.length || reordered) && scopedCtx.sourceYuv ? { ...scopedCtx, sourceYuv: false } : scopedCtx);
+    const own = { ...scopedCtx, keyframes: e.keyframes };
+    const f = reg.build(e.params ?? {}, (out.length || reordered) && own.sourceYuv ? { ...own, sourceYuv: false } : own);
     if (!f) continue;
     const filters = Array.isArray(f) ? f : [f];
     if (e.type === "chromaKey") {
@@ -498,10 +520,8 @@ registerStaticVideo("flip", (p) => {
 });
 
 /** vignette { amount | strength (0..1, default 0.5) } */
-registerEffect("vignette", "video", (p) => {
-  const amount = clamp(pick(p, ["amount", "strength", "value"], 0.5), 0.01, 1);
-  return `vignette=angle=${fnum(0.15 + amount * 1.15)}`;
-});
+registerEffect("vignette", "video", (p, ctx) =>
+  `vignette=angle=${setting(p, ctx, "amount", ["amount", "strength", "value"], 0.5, 0.01, 1, amount => 0.15 + amount * 1.15)}${perFrame(ctx)}`);
 
 /** grain { amount | strength (0..1, default 0.15) } — subtle temporal film grain */
 registerEffect("grain", "video", (p) => {
@@ -520,13 +540,13 @@ registerEffect("videoDenoise", "video", (p) => {
 });
 
 /** brightness { value | amount } -1..1 (0 = unchanged) */
-registerStaticVideo("brightness", (p) => `eq=brightness=${fnum(clamp(pick(p, ["value", "amount"], 0), -1, 1))}`);
+registerStaticVideo("brightness", (p, ctx) => `eq=brightness=${setting(p, ctx, "value", ["value", "amount"], 0, -1, 1)}${perFrame(ctx)}`);
 
 /** contrast { value | amount } -1000..1000 (1 = unchanged) */
-registerStaticVideo("contrast", (p) => `eq=contrast=${fnum(clamp(pick(p, ["value", "amount"], 1), -1000, 1000))}`);
+registerStaticVideo("contrast", (p, ctx) => `eq=contrast=${setting(p, ctx, "value", ["value", "amount"], 1, -1000, 1000)}${perFrame(ctx)}`);
 
 /** saturation { value | amount } 0..3 (1 = unchanged) */
-registerStaticVideo("saturation", (p) => `eq=saturation=${fnum(clamp(pick(p, ["value", "amount"], 1), 0, 3))}`);
+registerStaticVideo("saturation", (p, ctx) => `eq=saturation=${setting(p, ctx, "value", ["value", "amount"], 1, 0, 3)}${perFrame(ctx)}`);
 
 const LUT_EXTENSION = /\.(?:cube|3dl)$/i;
 
@@ -687,7 +707,8 @@ registerStaticVideo("color", (p, ctx) => {
   const contrast = clamp(pick(p, ["contrast"], 1), -1000, 1000);
   const saturation = clamp(pick(p, ["saturation"], 1), 0, 3);
   const gamma = clamp(pick(p, ["gamma"], 1), 0.1, 10);
-  const eq = `eq=brightness=${fnum(brightness)}:contrast=${fnum(contrast)}:saturation=${fnum(saturation)}:gamma=${fnum(gamma)}`;
+  const eq = `eq=brightness=${setting(p, ctx, "brightness", ["brightness"], 0, -1, 1)}:contrast=${setting(p, ctx, "contrast", ["contrast"], 1, -1000, 1000)}` +
+    `:saturation=${setting(p, ctx, "saturation", ["saturation"], 1, 0, 3)}:gamma=${setting(p, ctx, "gamma", ["gamma"], 1, 0.1, 10)}${perFrame(ctx)}`;
   if (!hasExtended) return eq;
 
   const filters: string[] = [];
@@ -700,7 +721,7 @@ registerStaticVideo("color", (p, ctx) => {
     pick(p, ["whites"], 0),
   );
   if (curve) filters.push(curve);
-  const eqActive = Math.abs(brightness) >= 1e-4 || Math.abs(contrast - 1) >= 1e-4 || Math.abs(saturation - 1) >= 1e-4 || Math.abs(gamma - 1) >= 1e-4;
+  const eqActive = !!perFrame(ctx) || Math.abs(brightness) >= 1e-4 || Math.abs(contrast - 1) >= 1e-4 || Math.abs(saturation - 1) >= 1e-4 || Math.abs(gamma - 1) >= 1e-4;
   if (eqActive) filters.push(eq);
   filters.push(...whiteBalanceFilters(
     pick(p, ["warmth", "temperature"], 0),
