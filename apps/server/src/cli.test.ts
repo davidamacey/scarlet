@@ -5,7 +5,7 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { ScarletClient } from "@scarlet/shared";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { Paths } from "./paths.js";
 import { SCARLET_VERSION } from "./telemetry/config.js";
 
@@ -156,6 +156,18 @@ it("disables speculative background prep with --no-background-prep or SCARLET_BA
     backgroundCheckpoints: false,
   })), { timeout: 10_000 });
 });
+
+it.each([["1", undefined, true], [undefined, undefined, false], ["1", "0", false]])(
+  "makes preview copies in software with SCARLET_SOFTWARE_PROXIES=%s and SCARLET_BACKGROUND_PREP=%s: %s", async (software, prep, expected) => {
+    const createApp = vi.fn(() => { throw new Error("no further"); });
+    vi.doMock("./app.js", () => ({ createApp }));
+    onTestFinished(() => { vi.doUnmock("./app.js"); vi.unstubAllEnvs(); });
+    vi.stubEnv("SCARLET_SOFTWARE_PROXIES", software);
+    vi.stubEnv("SCARLET_BACKGROUND_PREP", prep);
+    await engine("serve", "--data", directory);
+    await vi.waitFor(() => expect(createApp).toHaveBeenCalledWith(expect.objectContaining({ softwareSourceProxies: expected })), { timeout: 10_000 });
+    await vi.waitFor(() => expect(exits).toHaveLength(1), { timeout: 10_000 });
+  });
 
 it("seeds a compiled engine's skills from its bundled set, not from a skills folder three levels above its binary", async ({ onTestFinished }) => {
   const createApp = vi.fn(() => { throw new Error("no further"); });

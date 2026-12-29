@@ -79,6 +79,45 @@ it("keeps preview progress moving forward when a decoder retries from a saved pa
   }
 });
 
+it("makes a gentle copy on a few threads at the lowest priority, its parts and its sound alike", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-proxy-gentle-"));
+  const mocked = { videoStartPts: 0, videoStart: 0, fps: 30, hasVideo: true, hasAudio: true, videoCodec: "h264", duration: 45, width: 1920, height: 1080,
+    previewClock: { frameRate: "30/1", startPts: 0 } } as probe.ProbeResult;
+  vi.spyOn(probe, "probeMedia").mockResolvedValue(mocked);
+  const run = vi.spyOn(exec, "runFfmpeg").mockImplementation(async args => { await writeFile(args.at(-1)!, "made"); return { stderr: "" }; });
+  try {
+    await makeProxy("source.mp4", join(dir, "copy.mp4"), { checkpointDir: join(dir, "parts"), hwaccel: "none", gentle: true });
+    // Two parts of the picture, the sound, and the file they are joined in.
+    expect(run.mock.calls.map(([, opts]) => opts?.lowPriority)).toEqual([true, true, true, true]);
+    const parts = run.mock.calls.map(([args]) => args).filter(args => args.includes("libx264"));
+    expect(parts).toHaveLength(2);
+    for (const args of parts) {
+      const input = args.slice(0, args.indexOf("-i")), output = args.slice(args.indexOf("-i"));
+      for (const side of [input, output]) expect(Number(side[side.indexOf("-threads") + 1])).toBeLessThanOrEqual(4);
+      expect(input).toContain("-filter_threads");
+    }
+    run.mockClear();
+    await makeProxy("source.mp4", join(dir, "asked.mp4"), { checkpointDir: join(dir, "asked"), hwaccel: "none" });
+    expect(run.mock.calls.some(([args, opts]) => opts?.lowPriority || args.includes("-threads"))).toBe(false);
+  } finally {
+    vi.restoreAllMocks();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("leaves a graphics chip's encode as fast as it was when a gentle copy is asked for", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-proxy-gentle-gpu-"));
+  mockHevcCamera();
+  const run = vi.spyOn(exec, "runFfmpeg").mockImplementation(async args => { await writeFile(args.at(-1)!, "made"); return { stderr: "" }; });
+  try {
+    await makeProxy("source.mov", join(dir, "copy.mp4"), { checkpointDir: dir, hwaccel: "videotoolbox", gentle: true });
+    expect(run.mock.calls.some(([, opts]) => opts?.lowPriority)).toBe(false);
+  } finally {
+    vi.restoreAllMocks();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 function mockHevcCamera() {
   vi.spyOn(probe, "probeMedia").mockResolvedValue({
     videoStartPts: 0, videoStart: 0, fps: 30, hasVideo: true, videoCodec: "hevc", duration: 155,

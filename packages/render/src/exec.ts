@@ -6,7 +6,7 @@
 import { pipeline } from "node:stream/promises";
 import { spawn, spawnSync, type ChildProcess, type StdioOptions } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
-import { availableParallelism, homedir, loadavg } from "node:os";
+import { availableParallelism, constants as osConstants, homedir, loadavg, setPriority } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { isSea } from "node:sea";
 import { exactRate } from "@scarlet/timeline";
@@ -630,6 +630,8 @@ export interface RunFfmpegOptions {
   signal?: AbortSignal;
   /** Called with the output timestamp (seconds) each time ffmpeg reports progress. */
   onProgress?: (outTimeSeconds: number) => void;
+  /** Run at the lowest priority for as long as it takes, behind everything else on the computer. */
+  lowPriority?: boolean;
 }
 
 /**
@@ -659,6 +661,11 @@ export function runFfmpeg(args: string[], opts: RunFfmpegOptions = {}): Promise<
       if (inputError) throw inputError;
     },
     onSpawn(child) {
+      // Linux keeps a priority for each thread, and a new one takes its maker's: this comes before FFmpeg starts any.
+      if (opts.lowPriority && child.pid !== undefined) {
+        try { setPriority(child.pid, osConstants.priority.PRIORITY_LOW); }
+        catch (error) { logRender(() => `[render] couldn't lower a process's priority: ${logReason(error)}`, "low-priority"); }
+      }
       if (opts.frames) {
         writing = pipeline(opts.frames, child.stdin!, { signal: opts.signal }).catch((error: unknown) => {
           inputError = error;

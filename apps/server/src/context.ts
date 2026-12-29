@@ -184,6 +184,8 @@ export interface ServerOptions {
   render?: RenderAdapter;
   /** Make complete GPU proxies for footage in the background (the desktop engine). */
   prepareSourceProxies?: boolean;
+  /** Without a GPU encoder, make them in software, one at a time behind everything else, for videos taller than the preview. */
+  softwareSourceProxies?: boolean;
   /** Read new footage's pictures before a request asks (the desktop engine). It fetches the models it needs. */
   readPicturesAhead?: boolean;
   /** Scan spoken recordings' dialogue pages ahead of any pass (defaults to enabled; set false to skip speculative scans). */

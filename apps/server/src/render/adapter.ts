@@ -137,7 +137,7 @@ export interface RenderAdapter {
   makeProxy(input: string, output: string, opts: {
     height?: number; audioTrack?: MediaAsset["audioTrack"]; checkpointDir?: string; checkpointConcurrency?: number;
     takePriorityTime?: () => number | undefined; range?: TimeRange; hwaccel?: RenderOptions["hwaccel"];
-    preserveAlpha?: boolean; log?: LogConversion; signal?: AbortSignal; onProgress?: (p: number) => void; onFallback?: (stage: "decode" | "encode") => void;
+    preserveAlpha?: boolean; gentle?: boolean; log?: LogConversion; signal?: AbortSignal; onProgress?: (p: number) => void; onFallback?: (stage: "decode" | "encode") => void;
     /** Asked with all that shapes the copy besides the recording's bytes. True when `output` now holds a finished one. The fallback adapter never asks. */
     takeFinished?: (recipe: string) => Promise<boolean>;
   }): Promise<void>;
