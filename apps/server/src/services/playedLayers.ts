@@ -58,12 +58,27 @@ const fade = (into: number, length: number) => (length > 0 && into < length ? in
 const effectsOf = (clip: Clip, track: Track, sound: boolean): Effect[] =>
   [...clip.kind === "media" ? clip.effects : [], ...track.effects ?? []].filter(e => e.enabled !== false && (effectKind(e.type) === "audio") === sound);
 
+/** Where a picture is and what of it shows, `local` seconds into its clip. */
+function placing({ transform: t, mask, keyframes = [] }: Pick<AdjustmentClip, "mask" | "keyframes"> & Pick<MediaClip, "transform">): (local: number) => number[] {
+  const keys = [...keyframes].sort((a, b) => a.time - b.time);
+  const placed = keys.filter(k => !k.mask || Object.keys(k.transform ?? {}).length), masked = keys.filter(k => k.mask);
+  return local => [
+    ...(Object.keys(PLACED) as (keyof typeof PLACED)[]).map(prop => {
+      const base = t?.[prop] ?? PLACED[prop];
+      return (placed.length ? valueAt(placed, k => k.transform?.[prop] ?? base, local) : base) / degrees(prop);
+    }),
+    ...(mask ? MASKED.map(prop => {
+      const base = mask[prop] ?? -1;
+      return (masked.length ? valueAt(masked, k => k.mask![prop] ?? base, local) : base) / degrees(prop);
+    }) : []),
+  ];
+}
+
 function picture(clip: MediaClip | ColorClip, track: Track, near: (start: number, end: number) => Clip[], library: LibraryMedia): PlayedLayer {
   const { start, end } = clipRange(clip);
   const t = clip.transform, mask = clip.mask;
   const media = clip.kind === "media" ? clip : undefined;
-  const keys = [...media?.keyframes ?? []].sort((a, b) => a.time - b.time);
-  const placed = keys.filter(k => !k.mask || Object.keys(k.transform ?? {}).length), masked = keys.filter(k => k.mask);
+  const placed = placing(clip);
   // A still shows the same picture wherever in it playback is.
   const still = !media || media.freezeFrame || library.get(media.mediaId)?.kind === "image";
   return {
@@ -75,14 +90,7 @@ function picture(clip: MediaClip | ColorClip, track: Track, near: (start: number
       ...(media?.subjectMask && { subject: media.subjectMask }) }),
     at(time) {
       const local = time - start;
-      const values = (Object.keys(PLACED) as (keyof typeof PLACED)[]).map(prop => {
-        const base = t?.[prop] ?? PLACED[prop];
-        return (placed.length ? valueAt(placed, k => k.transform?.[prop] ?? base, local) : base) / degrees(prop);
-      });
-      if (mask) for (const prop of MASKED) {
-        const base = mask[prop] ?? -1;
-        values.push((masked.length ? valueAt(masked, k => k.mask![prop] ?? base, local) : base) / degrees(prop));
-      }
+      const values = placed(local);
       values.push(clip.opacity ?? 1, fade(local, media?.videoFadeIn ?? 0), fade(end - time, media?.videoFadeOut ?? 0));
       return { source: still ? 0 : sourceAt(media!, time), values, transition: transitionAt(near, clip, time, end) };
     },
@@ -91,10 +99,11 @@ function picture(clip: MediaClip | ColorClip, track: Track, near: (start: number
 
 /** It has no picture, but the ones under it play another way while it is on, so it is a layer in their order. */
 function adjustment(clip: AdjustmentClip): PlayedLayer {
+  const placed = placing(clip), { mask } = clip;
   return {
     as: "picture", clip,
-    what: stableStringify({ of: "adjustment", effects: clip.effects.filter(e => e.enabled !== false) }),
-    at: time => ({ source: 0, values: [opacityAt(clip, time - clip.timelineIn)] }),
+    what: stableStringify({ of: "adjustment", effects: clip.effects.filter(e => e.enabled !== false), mask: mask ? [mask.shape, mask.invert] : 0, blend: clip.blendMode ?? "normal" }),
+    at: time => ({ source: 0, values: [...placed(time - clip.timelineIn), opacityAt(clip, time - clip.timelineIn)] }),
   };
 }
 
@@ -127,7 +136,7 @@ export function readLayers(timeline: Timeline, library: LibraryMedia = new Map()
   for (const { clips } of timeline.tracks) for (const clip of clips) {
     const { start, end } = clipRange(clip);
     edges.push(start, end);
-    if (clip.kind === "adjustment") for (const key of clip.opacityKeyframes ?? []) edges.push(start + key.time);
+    if (clip.kind === "adjustment") for (const key of [...clip.opacityKeyframes ?? [], ...clip.keyframes ?? []]) edges.push(start + key.time);
     if (clip.kind !== "media") continue;
     edges.push(start + clip.videoFadeIn, start + clip.audioFadeIn, end - clip.videoFadeOut, end - clip.audioFadeOut);
     if (clip.transitionIn) edges.push(start - clip.transitionIn.duration / 2, start + clip.transitionIn.duration / 2);

@@ -29,6 +29,7 @@ import {
   parseColor,
   speedAt,
   speedRampSlices,
+  changesUnder,
   type AdjustmentClip,
   type BlendMode,
   type Clip,
@@ -506,6 +507,7 @@ async function writeFilterGraph(
   };
 
   // Canvas.
+  let blank = "";
   if (!opts.audioOnly) {
     // FFmpeg reads and draws a layer in the range and matrix of the picture under it. Without a label on the canvas
     // they were the first layer's, and a section of full-range footage or of a photo came out unlike the ones beside it.
@@ -514,7 +516,8 @@ async function writeFilterGraph(
     const canvas = hdrOutput ? /^(black|0x000000|#000000)$/i.test(background)
       ? "format=yuv420p10le," + hdrTags : convertTransfer("sdr", hdrOutput).join(",")
       : neutral(background) ? inVideoColors(videoFormat) : ["format=rgb24", "trim=end_frame=1", ...fromRgb("yuv420p"), ...repeatColor(D)].join(",");
-    lines.push(`color=c=${background}:s=${W}x${H}:r=${fnum(fps)}:d=${fnum(D)},${canvas}[base]`);
+    blank = `color=c=${background}:s=${W}x${H}:r=${fnum(fps)}:d=${fnum(D)},${canvas}`;
+    lines.push(`${blank}[base]`);
   }
   let stack = "[base]";
   // Only the initial stack of plain pictures has a known, opaque canvas beneath it.
@@ -600,7 +603,7 @@ async function writeFilterGraph(
       let mix = `${botC}${topC}blend=all_mode=${ffMode}:enable='${enable}'`;
       if (opts.seeThrough) {
         const [upper, lone, mixed, share] = [label("blu"), label("bln"), label("blx"), label("bls")];
-        lines.push(`${topC}split=2${upper}${lone}`, `${botA}alphaextract,format=gbrp${share}`, `${botC}${upper}blend=all_mode=${ffMode}:enable='${enable}'${mixed}`);
+        lines.push(`${topC}split=2${upper}${lone}`, `${botA}format=yuva420p,alphaextract,format=gbrp${share}`, `${botC}${upper}blend=all_mode=${ffMode}:enable='${enable}'${mixed}`);
         mix = `${lone}${mixed}${share}maskedmerge`;
       }
       if (hdrOutput) {
@@ -996,13 +999,14 @@ async function writeFilterGraph(
   };
 
   /**
-   * Draw an adjustment clip's effects on the stack as it is by now, the pictures under it already laid on one another.
+   * Change the stack as it is by now, the pictures under an adjustment clip already laid on one another, as the clip
+   * says: its effects, where its transform puts it, its mask, its strength and its blend, in that order.
    * The stack has one picture on every frame from the section's start, so nothing is trimmed or moved in time: outside
    * the clip its changed copy just isn't shown.
    */
   const adjust = async (clip: AdjustmentClip, p: Placement) => {
+    if (!changesUnder(clip)) return;
     const effects = playedEffects(clip.effects, effectCtx).filter(e => e.enabled !== false);
-    if (!effects.length || clip.opacity <= 0) return;
     // Its keyframes count from its start, and the stack's clock from the section's.
     const lead = p.local0 - p.pos;
     const sdrGraded = !!hdrOutput && hasSdrGrade(effects), tenBit = !!hdrOutput && !sdrGraded;
@@ -1010,24 +1014,68 @@ async function writeFilterGraph(
       ...effectCtx, sourceYuv: tenBit ? "yuv420p10le" : "yuv420p", tenBit, pixelScale: H / settings.height,
       gradeClock: { localStart: 0, sourceStart: 0, speed: 0 },
     });
-    if (!filters.length) return;
-    const strength = opacityFilters({ opacity: clip.opacity, ...(clip.opacityKeyframes && { opacityKeyframes: movedKeys(clip.opacityKeyframes, t => t - lead) }) }, { tenBit });
     // As on a clip in an HDR video (`sdrGraded`): a grade is made on the SDR picture, whose highlights it can't bring back.
-    const chain = [
+    const colors = !filters.length ? [] : [
       ...(sdrGraded ? await toneMapFor(hdrOutput, undefined) : []), ...filters,
       ...(sdrGraded ? convertTransfer("sdr", hdrOutput, true) : tenBit ? ["format=yuv420p10le", hdrTags] : fromRgb("yuv420p")),
-      ...(strength.length && tenBit ? ["format=yuva420p10le"] : []), ...strength,
-    ].join(",");
+    ];
+    const moved = <K extends { time: number }>(keys: readonly K[] | undefined) => keys && movedKeys(keys, t => t - lead);
+    const tf = resolveTransform({ id: clip.id, transform: clip.transform, mask: clip.mask, keyframes: moved(clip.keyframes) }, warn);
+    const place: AnimatedTransform = { ...tf, mask: null }, { base } = place, moving = isAnimatedTransform(place);
+    const framed = moving || needsPerspectiveStage(place) || !!(base.cropLeft || base.cropRight || base.cropTop || base.cropBottom);
+    const blend = clip.blendMode && clip.blendMode !== "normal" ? clip.blendMode : undefined, hdr = !!hdrOutput;
+    if (!colors.length && !framed && !blend) return;
+    // Which of the changed picture shows, on a picture that is opaque until then.
+    const strength = opacityFilters({ opacity: clip.opacity, opacityKeyframes: moved(clip.opacityKeyframes) }, { tenBit: hdr });
+    const share = [
+      ...(tf.mask || (strength.length && hdr) ? [hdr ? "format=yuva420p10le" : "format=yuva420p"] : []),
+      ...(tf.mask ? [applyCanvasMask(tf.mask, W, H, { constantAlpha: !opts.singleFrame, tenBit: hdr, singleFrame: opts.singleFrame, nextName: () => `mask${labelN++}` })] : []), ...strength,
+    ];
     directPicture = undefined;
-    const out = label("s"), { enable } = overlayWindow(p);
-    if (!strength.length && p.pos <= FRAME_SLACK && p.pos + p.vis >= D - FRAME_SLACK) {
-      lines.push(`${stack}${chain}${out}`);
-    } else {
-      const [kept, taken, changed] = [label("ak"), label("at"), label("ac")];
-      // Before FFmpeg 7 `enable` is asked at the wrong picture's time (`overlay`).
-      const window = old ? `x='if(${enable},0,W)':y=0:eof_action=pass` : `x=0:y=0:eof_action=pass:enable='${enable}'`;
-      lines.push(`${stack}split=2${kept}${taken}`, `${taken}${chain}${changed}`, `${kept}${changed}overlay=${window}${overlayFormat}${out}`);
-    }
+    const always = p.pos <= FRAME_SLACK && p.pos + p.vis >= D - FRAME_SLACK, replaced = !share.length && !blend && always;
+    /** The stack through `steps`. */
+    const through = (steps: readonly string[]) => {
+      if (!steps.length) return;
+      const out = label("ac");
+      lines.push(`${stack}${steps.join(",")}${out}`);
+      stack = out;
+    };
+    /** The stack placed on an empty canvas, as a layer is on what is under it. */
+    const settle = async () => {
+      const smooth = moving && (!needsPerspectiveStage(place) || await (perspectiveOk ??= canPerspective(opts.ffmpegPath)));
+      const stages = smooth ? smoothTransformStages(place, W, H, { tenBit: hdr, fps, startTime: 0, source: { width: W, height: H, hasAlpha: !!opts.seeThrough }, singleFrame: opts.singleFrame, nextName: () => `tf${labelN++}` }) : undefined;
+      through(stages ? [...stages.prepare, ...stages.animate, ...(hdr ? [hdrTags] : [])] : transformChain(place, W, H, { opaque: !opts.seeThrough, tenBit: hdr, singleFrame: opts.singleFrame, name: () => `round${labelN++}`, old }));
+      const { x, y } = stages ? { x: "0", y: "0" } : overlayPosition(place, "t"), ground = label("ag"), out = label("ac");
+      lines.push(`${blank}${ground}`, `${ground}${stack}overlay=x='${x}':y='${y}':eof_action=pass${overlayFormat}${out}`);
+      stack = out;
+    };
+    /** Run `change` on a copy of the stack, and give both. */
+    const beside = async (change: () => void | Promise<void>) => {
+      const [kept, taken] = [label("ak"), label("at")];
+      lines.push(`${stack}split=2${kept}${taken}`);
+      stack = taken;
+      await change();
+      const changed = stack;
+      stack = kept;
+      return changed;
+    };
+    if (!framed) return onColors(async () => {
+      if (replaced) return through(colors);
+      overlay(await beside(() => through([...colors, ...share])), { x: "0", y: "0" }, [], p, blend);
+    });
+    const change = async () => {
+      if (colors.length) await onColors(() => through(colors));
+      await settle();
+    };
+    if (replaced) return change();
+    if (!opts.seeThrough || blend) return overlay(await beside(async () => { await change(); through(share); }), { x: "0", y: "0" }, [], p, blend);
+    // What the picture left is see-through now, which a layer laid over the old one can't say: the one takes the other's
+    // place by so much of each pixel, its colours counted by how much of them shows.
+    const parts = [label("aw"), label("ak")], changed = await beside(change), out = label("s"), [weight, before, after] = [label("aw"), label("ab"), label("af")];
+    lines.push(`${stack}split=2${parts[0]}${parts[1]}`,
+      `${parts[0]}format=yuva420p,lutyuv=a=maxval${share.map(step => "," + step).join("")},alphaextract,mergeplanes=0x00000000:gbrap${weight}`,
+      `${parts[1]}format=gbrap,premultiply=inplace=1${before}`, `${changed}format=gbrap,premultiply=inplace=1${after}`,
+      `${before}${after}${weight}maskedmerge=enable='${overlayWindow(p).enable}',unpremultiply=inplace=1,${fromRgb("yuva420p").join(",")}${out}`);
     stack = out;
   };
 
@@ -1265,7 +1313,7 @@ async function writeFilterGraph(
         continue;
       }
       if (clip.kind === "adjustment") {
-        if (showVideo) await onColors(() => adjust(clip, p));
+        if (showVideo) await adjust(clip, p);
         continue;
       }
       if (clip.kind !== "media") continue;

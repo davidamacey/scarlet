@@ -53,6 +53,10 @@ export const Transform = z.object({
 });
 export type Transform = z.infer<typeof Transform>;
 
+/** The part of a transform that places a picture and can move, without what is drawn on or around it. */
+const PlacedTransform = Transform.omit({ cornerRadius: true, flipX: true, flipY: true, borderWidth: true, borderColor: true, shadow: true });
+type PlacedTransform = z.infer<typeof PlacedTransform>;
+
 export const MaskShape = z.enum(["linear", "circle", "rect"]);
 export type MaskShape = z.infer<typeof MaskShape>;
 
@@ -117,7 +121,7 @@ export type SubjectMask = z.infer<typeof SubjectMask>;
 export const TransformKeyframe = z.object({
   /** A preceding keyframe can land before zero after a trim; keep its easing curve intact. */
   time: z.number().finite(),
-  transform: Transform.omit({ cornerRadius: true, flipX: true, flipY: true, borderWidth: true, borderColor: true, shadow: true }).partial().default({}),
+  transform: PlacedTransform.partial().default({}),
   /** Optional mask parameters animated at this keyframe (shape and invert come from `clip.mask`). */
   mask: MaskKeyframePatch.optional(),
   /** linear by default; supports presets (linear, easeIn/Out/InOut, hold, expoIn/Out/InOut, cubicIn/Out/InOut) or cubic-bezier [x1, y1, x2, y2]. */
@@ -387,10 +391,24 @@ export const ADJUSTMENT_EFFECTS = [
 ] as const;
 
 /**
+ * Types an adjustment clip shares with a recording, as interfaces: a declaration names those and writes any other type
+ * out. Written out again in every schema that holds a clip, they made the types of a change longer than the compiler
+ * can write (TS7056 in `@scarlet/shared`).
+ */
+export interface PlacedUnder extends PlacedTransform {}
+export interface MaskUnder extends ClipMask {}
+export interface KeyUnder extends TransformKeyframe {}
+type Named<T> = z.ZodType<T, z.ZodTypeDef, unknown>;
+
+/**
  * Effects with no picture of their own: for its length they are drawn on everything under the clip, taken together as one
  * picture: the tracks below, and what lies under it on its own track. Clips on the tracks above it and captions are left as they are. Its
  * `opacity` is how much of the changed picture shows over the unchanged one. A track's effects are for the pictures on
  * the track, so they don't reach it.
+ *
+ * In the order they are done, as on a recording: the effects; `transform`, which places that one picture anew, with the
+ * video's background where it no longer reaches; `mask`, outside which the pictures stay unchanged; `opacity`; and
+ * `blendMode`, which mixes the changed picture with the unchanged one. `keyframes` move the transform and the mask.
  */
 export const AdjustmentClip = ClipBase.extend({
   kind: z.literal("adjustment"),
@@ -406,9 +424,13 @@ export const AdjustmentClip = ClipBase.extend({
         message: "a grade's mask can't move on an adjustment clip: give it one keyframe" });
     }
   })),
+  transform: (PlacedTransform.strict() as Named<PlacedUnder>).optional(),
+  mask: (ClipMask as Named<MaskUnder>).optional(),
+  keyframes: (z.array(TransformKeyframe) as Named<KeyUnder[]>).optional(),
   opacity: z.number().min(0).max(1).default(1),
   /** The opacity moving over the clip, as on a media clip. */
   opacityKeyframes: z.array(OpacityKeyframe).optional(),
+  blendMode: BlendMode.optional(),
 });
 export type AdjustmentClip = z.infer<typeof AdjustmentClip>;
 

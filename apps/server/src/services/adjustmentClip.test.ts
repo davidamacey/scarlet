@@ -55,6 +55,9 @@ it("plays another picture under a changed adjustment clip, only where it is", ()
   expect(found(timeline(), timeline(grade()))).toEqual([[1, 4, 0, 1]]);
   expect(found(timeline(grade()), timeline(grade({ effects: color(0.5) })))).toEqual([[1, 4, 1, 1]]);
   expect(found(timeline(grade()), timeline(grade({ opacity: 0.5 })))).toEqual([[1, 4, 1, 1]]);
+  for (const more of [{ transform: { scale: 2 } }, { mask: { shape: "circle", radius: 0.3 } }, { blendMode: "screen" }]) expect(found(timeline(grade()), timeline(grade(more)))).toEqual([[1, 4, 1, 1]]);
+  const zoom = [{ time: 1, transform: { scale: 1 } }, { time: 2, transform: { scale: 2 } }];
+  expect(found(timeline(grade()), timeline(grade({ keyframes: zoom })))).toEqual([[2, 3, 1, 1], [3, 4, 1, 1]]);
   const fading = grade({ opacityKeyframes: [{ time: 0, opacity: 0 }, { time: 1, opacity: 1 }] });
   expect(found(timeline(grade()), timeline(fading))).toEqual([[1, 2, 1, 1]]);
   expect(found(timeline(grade()), timeline(grade({ timelineOut: 2 }), grade({ id: "rest", timelineIn: 2 })))).toEqual([]);
@@ -70,6 +73,8 @@ it("leaves the framing planned under it standing", () => {
   const first = storeVersion(ctx, project.id, timeline(), { parent: null });
   const second = storeVersion(ctx, project.id, timeline(grade()), { parent: first.version });
   expect(() => checkFramingReads(ctx, { id: project.id, head: second.version }, second, [{ version: first.version, times: [2] }])).not.toThrow();
+  const closer = storeVersion(ctx, project.id, timeline(grade({ transform: { scale: 2 } })), { parent: second.version });
+  expect(() => checkFramingReads(ctx, { id: project.id, head: closer.version }, closer, [{ version: first.version, times: [2] }])).toThrow();
 });
 
 it("has its LUT file in a backup", () => {

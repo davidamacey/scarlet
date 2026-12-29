@@ -815,7 +815,9 @@ function wholeSaveFacets(before: Timeline, after: Timeline, media: Clocks["media
           continue;
         }
         if (clip.kind === "adjustment" && match.kind === "adjustment") {
-          if (clip.opacity !== match.opacity || !sameJson(clip.effects, match.effects) || !sameJson(clip.opacityKeyframes ?? [], match.opacityKeyframes ?? [])) {
+          if (clip.opacity !== match.opacity || !sameJson(clip.effects, match.effects) || !sameJson(clip.opacityKeyframes ?? [], match.opacityKeyframes ?? [])
+            || !sameJson(normTransform(clip.transform), normTransform(match.transform)) || !sameJson(clip.mask ?? null, match.mask ?? null)
+            || !sameJson(clip.keyframes ?? [], match.keyframes ?? []) || (clip.blendMode ?? "normal") !== (match.blendMode ?? "normal")) {
             placed.push({ facet: "overlay", range: span, clipId: clip.id });
           }
           continue;

@@ -1,5 +1,5 @@
 import type { ProposeChangeRequest } from "@scarlet/shared";
-import { indexClipsAt, sameJson, sourceAt, type Timeline } from "@scarlet/timeline";
+import { indexClipsAt, movesUnder, sameJson, sourceAt, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../../context.js";
 import { conflict } from "../../errors.js";
 import { round3 } from "../../util.js";
@@ -12,13 +12,16 @@ function layoutOf(timeline: Timeline) {
   return (time: number) => {
     const layers = [];
     for (const { track, clip } of at(time)) {
-      if (track.kind !== "video" || track.hidden || !clip.enabled || clip.kind === "caption" || clip.kind === "adjustment" || !clip.opacity) continue;
+      if (track.kind !== "video" || track.hidden || !clip.enabled || clip.kind === "caption" || !clip.opacity) continue;
+      // A look laid over the picture leaves the framing as it is. One that moves, masks or blends it doesn't.
+      if (clip.kind === "adjustment" && !movesUnder(clip) && !clip.mask && (clip.blendMode ?? "normal") === "normal") continue;
       const { transform, mask, opacity, blendMode } = clip;
       const layer = { transform, mask, opacity, blendMode };
-      layers.push(clip.kind === "color" ? { ...layer, color: clip.color } : {
+      if (clip.kind === "color") { layers.push({ ...layer, color: clip.color }); continue; }
+      const keys = clip.keyframes?.map(k => ({ ...k, time: round3(clip.timelineIn + k.time) })) ?? [];
+      layers.push(clip.kind === "adjustment" ? { ...layer, keys } : {
         ...layer, mediaId: clip.mediaId, source: round3(sourceAt(clip, time)),
-        ...(clip.subjectMask && { subjectMask: clip.subjectMask }),
-        keys: clip.keyframes?.map(k => ({ ...k, time: round3(clip.timelineIn + k.time) })) ?? [],
+        ...(clip.subjectMask && { subjectMask: clip.subjectMask }), keys,
       });
     }
     return layers;
