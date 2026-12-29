@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createProject, timelineFromKeepRanges, type Project, type Timeline } from "@scarlet/timeline";
 import { chipWatch, processorSeconds, watchGraphicsChip } from "./chipWatch.js";
+import { cudaDeviceCount, forgetCudaDevices } from "./cudaDevices.js";
 import { resolveVideoEncoder } from "./encoder.js";
 import * as exec from "./exec.js";
 import { probeMedia, probeToAssetFields } from "./probe.js";
@@ -18,15 +19,21 @@ vi.mock("node:fs/promises", async original => {
 let dir: string;
 let tools = 0;
 const everyMs = chipWatch.everyMs;
+const countCards = cudaDeviceCount.read;
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), "scarlet-chip-"));
   chipWatch.everyMs = 300;
+  // One card, as on most computers, whichever this one has; a test with more says so.
+  forgetCudaDevices();
+  cudaDeviceCount.read = async () => 1;
 });
 /** The time a chip that got stuck is left alone is over. */
 const rested = () => { chipWatch.restUntil = 0; chipWatch.encodersRestUntil.clear(); };
 beforeEach(rested);
 afterAll(async () => {
   chipWatch.everyMs = everyMs;
+  cudaDeviceCount.read = countCards;
+  forgetCudaDevices();
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -91,6 +98,22 @@ describe.skipIf(process.platform === "win32")("a graphics chip that stops answer
     await encode("h264_qsv", works);
     rested();
     await encode("h264_nvenc", works);
+  });
+
+  it("rests only the NVIDIA card whose encoder got stuck, while the others encode", async () => {
+    forgetCudaDevices();
+    const read = cudaDeviceCount.read;
+    cudaDeviceCount.read = async () => 3;
+    try {
+      const works = await tool("process.exit(0);"), sticks = await tool(STUCK);
+      const encode = (ffmpegPath: string) => exec.runFfmpeg(["-i", "a.mp4", "-c:v", "h264_nvenc", "b.mp4"], { ffmpegPath });
+      await expect(encode(sticks)).rejects.toMatchObject({ stuck: true });
+      expect([...chipWatch.encodersRestUntil.keys()]).toEqual(["nvenc:0"]);
+      await encode(works);
+      await encode(works);
+      chipWatch.encodersRestUntil.set("nvenc:1", Infinity).set("nvenc:2", Infinity);
+      await expect(encode(works)).rejects.toMatchObject({ stuck: true, killedBy: "SIGKILL" });
+    } finally { cudaDeviceCount.read = read; forgetCudaDevices(); }
   });
 
   it("goes on encoding when only one of its runs hangs", async () => {

@@ -11,6 +11,7 @@ import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { isSea } from "node:sea";
 import { exactRate } from "@scarlet/timeline";
 import { encoderRests, usesGraphicsChip, watchGraphicsChip } from "./chipWatch.js";
+import { picksCudaDevice, placeOnCudaDevice } from "./cudaDevices.js";
 
 /** Quiet banner/stdin/error flags shared across ffmpeg invocations. */
 export const FFMPEG_BASE_ARGS = ["-hide_banner", "-nostdin", "-loglevel", "error"] as const;
@@ -433,8 +434,23 @@ interface ManagedHooks<T> {
   written?: () => unknown;
 }
 
-/** Shared subprocess lifecycle: abort check, spawn counting/observer, error wrapping, and cleanup. */
+/**
+ * Shared subprocess lifecycle: abort check, spawn counting/observer, error wrapping, and cleanup. An FFmpeg run on an NVIDIA
+ * GPU goes to the least busy card first, when there is more than one (`placeOnCudaDevice`).
+ */
 function spawnManaged<T>(
+  bin: string,
+  args: string[],
+  stdio: StdioOptions,
+  signal: AbortSignal | undefined,
+  hooks: ManagedHooks<T>,
+): Promise<T> {
+  if (!picksCudaDevice(args)) return spawnNow(bin, args, stdio, signal, hooks);
+  return placeOnCudaDevice(args, placed => !!hooks.written && encoderRests(placed)).then(({ args: placed, release }) =>
+    spawnNow(bin, placed, stdio, signal, hooks).then(result => { release(); return result; }, (error: unknown) => { release(error); throw error; }));
+}
+
+function spawnNow<T>(
   bin: string,
   args: string[],
   stdio: StdioOptions,

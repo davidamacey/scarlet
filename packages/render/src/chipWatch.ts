@@ -29,9 +29,15 @@ const REST_MS = 10 * 60_000;
 /** A drive that takes longer than this to answer can hold a run up by itself. */
 const ANSWER_MS = 1_000;
 
-/** Whose chip a run encodes on, if it does: "nvenc" is NVIDIA's. */
-const encodingChip = (args: readonly string[]) =>
-  args.map((arg, i) => arg === "-c:v" ? /_(videotoolbox|nvenc|qsv|amf|mf|vaapi)$/.exec(args[i + 1] ?? "")?.[1] : undefined).find(Boolean);
+/**
+ * Whose chip a run encodes on, if it does: "nvenc" is NVIDIA's. With more than one NVIDIA GPU, each card's encoder is its
+ * own ("nvenc:2"), so one that got stuck rests while the others go on.
+ */
+const encodingChip = (args: readonly string[]) => {
+  const maker = args.map((arg, i) => arg === "-c:v" ? /_(videotoolbox|nvenc|qsv|amf|mf|vaapi)$/.exec(args[i + 1] ?? "")?.[1] : undefined).find(Boolean);
+  const card = maker === "nvenc" && args.includes("-gpu") ? args[args.indexOf("-gpu") + 1] : undefined;
+  return card ? `${maker}:${card}` : maker;
+};
 
 /** Whether FFmpeg gives this run's decoding or encoding to the graphics chip. */
 export const usesGraphicsChip = (args: readonly string[]) => args.includes("-hwaccel") || !!encodingChip(args);
