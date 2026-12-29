@@ -23,6 +23,7 @@ import {
   planApply,
   putBackCut,
   rebaseOp,
+  samePlacement,
   replayOps,
   timelineDuration,
   timelineFromKeepRanges,
@@ -1731,4 +1732,58 @@ it("keeps independently selectable cuts through generated splits, also where the
       ] }, { clips: [] }] } });
     }
   }
+});
+
+describe("samePlacement", () => {
+  // Interview cuts on V1/A1, plus a second take of the same recording on V2: the source map has to search.
+  const base = (): Timeline => {
+    const tl = timelineFromKeepRanges(P, "m1", [{ start: 0, end: 4 }, { start: 6, end: 9 }, { start: 12, end: 20 }]);
+    const v2 = makeTrack("video", "V2", "trk_v2");
+    v2.clips.push(makeMediaClip("m1", 2, 5, 3, { id: "clp_over", transform: { x: 0.3, y: 0, scale: 0.4, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } }));
+    // The second take's own sound, which its picture keeps in sync with.
+    const a2 = makeTrack("audio", "A2", "trk_a2");
+    a2.clips.push(makeMediaClip("m1", 2, 5, 3, { id: "clp_snd" }));
+    return { ...tl, tracks: [...tl.tracks, v2, a2] };
+  };
+  const first = (tl: Timeline) => tl.tracks[0]!.clips[0]!.id;
+  const edit = (tl: Timeline, ops: TimelineOp[]) => applyOps(tl, ops);
+
+  it("holds for a change to how a clip looks or sounds", () => {
+    const tl = base();
+    for (const patch of [{ volume: 0.4 }, { opacity: 0.5 }, { effects: [{ type: "blur", params: { radius: 4 }, enabled: true }] },
+      { transform: { x: 0.1, y: 0, scale: 1.2, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } },
+      { opacityKeyframes: [{ time: 0, opacity: 0, ease: "linear" as const }, { time: 1, opacity: 1, ease: "linear" as const }] }, { label: "named" }]) {
+      expect(samePlacement(tl, edit(tl, [{ op: "updateClip", clipId: first(tl), patch }])), JSON.stringify(patch)).toBe(true);
+    }
+    expect(samePlacement(tl, edit(tl, [{ op: "updateTrack", trackId: "trk_v2", patch: { volume: 0.5, pan: 0.2 } }]))).toBe(true);
+  });
+
+  it("fails for a change to when or what footage plays", () => {
+    const tl = base();
+    const id = first(tl);
+    for (const ops of [
+      [{ op: "moveClip", clipId: "clp_over", timelineIn: 4 }],
+      [{ op: "updateClip", clipId: "clp_over", patch: { sourceIn: 2.5 } }],
+      [{ op: "updateClip", clipId: "clp_over", patch: { speed: 2 } }],
+      [{ op: "updateClip", clipId: "clp_over", patch: { reverse: true } }],
+      [{ op: "updateClip", clipId: "clp_over", patch: { freezeFrame: true } }],
+      [{ op: "updateClip", clipId: "clp_over", patch: { enabled: false } }],
+      [{ op: "updateClip", clipId: "clp_over", patch: { mediaId: "m2" } }],
+      // Silencing a sound changes which sound a picture keeps in sync with.
+      [{ op: "updateClip", clipId: "clp_snd", patch: { volume: 0 } }],
+      [{ op: "updateTrack", trackId: "trk_a2", patch: { muted: true } }],
+      [{ op: "removeClip", clipId: "clp_over" }],
+      [{ op: "splitClip", clipId: id, at: 1 }],
+      [{ op: "removeTrack", trackId: "trk_v2" }],
+    ] as TimelineOp[][]) {
+      expect(samePlacement(tl, edit(tl, ops)), JSON.stringify(ops)).toBe(false);
+    }
+  });
+
+  it("leaves a look-only change where the full source mapping puts it", () => {
+    const tl = base();
+    const after = edit(tl, [{ op: "updateClip", clipId: "clp_over", patch: { opacity: 0.5 } }]);
+    expect(changedSpots(tl, after, { fps: 30 })).toEqual([{ after: { start: 3, end: 6 }, before: { start: 3, end: 6 } }]);
+    expect(diffTimelines(tl, after, 30).ranges).toEqual([{ start: 3, end: 6 }]);
+  });
 });
