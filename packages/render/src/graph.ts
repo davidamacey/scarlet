@@ -661,7 +661,7 @@ async function writeFilterGraph(
         speed: freeze || still || opts.singleFrame ? 0 : reversed ? -speed : speed, ramp: rampSlices,
       },
     };
-    const worn = matte && { ...matte, mask: label("mz"), hdr: tenBit, name: () => `mt${labelN++}` };
+    const worn = matte && { ...matte, ...(clip.sphericalCamera && { width: W, height: H }), mask: label("mz"), hdr: tenBit, name: () => `mt${labelN++}` };
     let pictureFilters: string[], beforeMask = clipEffects;
     if (!matte || !worn) pictureFilters = effectFilters(clipEffects, "video", effectContext);
     else {
@@ -723,43 +723,45 @@ async function writeFilterGraph(
       const firstFrame = Math.max(0, Math.ceil((p.pos - FRAME_SLACK) * fps));
       const endFrame = Math.ceil((p.pos + p.vis - FRAME_SLACK) * fps);
       if (opts.singleFrame && !clock) {
-        chain.push("trim=end_frame=1", "settb=AVTB", "setpts=PTS-STARTPTS");
+        inTime("trim=end_frame=1", "settb=AVTB", "setpts=PTS-STARTPTS");
       } else if (freeze) {
-        chain.push("trim=end_frame=1", "loop=loop=-1:size=1:start=0", "settb=AVTB",
+        inTime("trim=end_frame=1", "loop=loop=-1:size=1:start=0", "settb=AVTB",
           `setpts=round((N/${fnum(fps)}+${fnum(p.pos)})/TB)`);
       } else if (clock) {
-        chain.push(`settb=1/${fnum(clock.rate, 12)}`, `setpts=PTS+${clock.start}`);
+        inTime(`settb=1/${fnum(clock.rate, 12)}`, `setpts=PTS+${clock.start}`);
         // Two independent microsecond roundings can put an exact half-tick
         // on different sides in different sections. Break that tie forward.
         if ("origin" in clock) {
-          chain.push(`trim=start_pts=${clock.origin}:end_pts=${clock.end}`, "settb=AVTB",
+          inTime(`trim=start_pts=${clock.origin}:end_pts=${clock.end}`, "settb=AVTB",
             `setpts=PTS+round((${fnum(p.pos - p.local0, 12)}-${clock.origin}/${fnum(clock.rate, 12)})/TB)+2`);
         } else {
           const trimStart = "minStart" in clock ? `start_pts=${clock.minStart}:` : "";
           const clockOffset = (clock.clipOffset ?? clock.offset ?? clock.graphicOffset ?? 0) + (clock.segmentShift ?? 0);
-          chain.push(`trim=${trimStart}end_pts=${clock.end}`, "tpad=stop_mode=clone:stop=1", "settb=AVTB",
+          inTime(`trim=${trimStart}end_pts=${clock.end}`, "tpad=stop_mode=clone:stop=1", "settb=AVTB",
             `setpts=round(PTS${div}+${fnum(clockOffset, 12)}/TB)+2`);
         }
       } else {
-        chain.push(trimByEnd ? `trim=end=${fnum(srcDur)}` : `trim=duration=${fnum(srcDur)}`, "setpts=PTS-STARTPTS");
-        if (reversed) chain.push("reverse", "setpts=PTS-STARTPTS");
-        chain.push("settb=AVTB");
-        if (ramped && rampSlices) chain.push(`setpts='round((${speedRampPtsExpr(rampSlices)}+${fnum(p.pos)})/TB)'`);
-        else chain.push(`setpts=round(PTS${div}+${fnum(p.pos)}/TB)`);
+        inTime(trimByEnd ? `trim=end=${fnum(srcDur)}` : `trim=duration=${fnum(srcDur)}`, "setpts=PTS-STARTPTS");
+        if (reversed) inTime("reverse", "setpts=PTS-STARTPTS");
+        inTime("settb=AVTB");
+        if (ramped && rampSlices) inTime(`setpts='round((${speedRampPtsExpr(rampSlices)}+${fnum(p.pos)})/TB)'`);
+        else inTime(`setpts=round(PTS${div}+${fnum(p.pos)}/TB)`);
       }
       if (!opts.singleFrame || clock) {
-        chain.push(`${onFrames}:start_time=${fnum(firstFrame / fps, 12)}`, `trim=end_pts=${endFrame}`);
+        inTime(`${onFrames}:start_time=${fnum(firstFrame / fps, 12)}`, `trim=end_pts=${endFrame}`);
       }
       chain.push(...colors);
-      const name = `camera${labelN++}`;
-      chain.push(...await sphericalLayerFilters(clip.sphericalCamera, W, H, name, path.join(tmp, `${name}.txt`),
+      const seen = async (name: string) => sphericalLayerFilters(clip.sphericalCamera!, W, H, name, path.join(tmp, `${name}.txt`),
         fps, opts.singleFrame ? 0 : firstFrame, opts.singleFrame ? 0 : endFrame,
-        opts.singleFrame ? p.local0 : p.local0 - p.pos, opts.ffmpegPath));
+        opts.singleFrame ? p.local0 : p.local0 - p.pos, opts.ffmpegPath);
+      chain.push(...await seen(`camera${labelN++}`));
+      // A subject mask is of the whole panorama, so the same camera looks at it.
+      if (matte) times.push(...await seen(`camera${labelN++}`));
 
       // Put ordinary picture effects and transforms back on their clip-local clock.
-      chain.push("settb=AVTB");
-      if (opts.singleFrame) chain.push(`setpts=round(${fnum(localStart)}/TB)`);
-      else if (shift) chain.push(`setpts=PTS-round(${fnum(shift)}/TB)`);
+      inTime("settb=AVTB");
+      if (opts.singleFrame) inTime(`setpts=round(${fnum(localStart)}/TB)`);
+      else if (shift) inTime(`setpts=PTS-round(${fnum(shift)}/TB)`);
       chain.push(...toneMap, ...pictureFilters, ...stillLook);
       if (smooth) {
         const stages = smoothTransformStages(tf, W, H, {
@@ -961,7 +963,7 @@ async function writeFilterGraph(
       // Paired with the picture's, the mask's stream ends as its last picture begins, and a step that puts pictures on the
       // video's frames dropped that one. Another of it keeps the time. Backwards, the last one is there after the turn.
       if (!still && !freeze && !opts.singleFrame) times.splice(times.indexOf("reverse") + 1, 0, "tpad=stop_mode=clone:stop=1");
-      const steps = [...(untimed ? timedHolds(times, media.get(clip.mediaId)?.fps || fps) : times), ...matteShape(matte.worn, matte, beforeMask, () => `ms${labelN++}`)];
+      const steps = [...(untimed ? timedHolds(times, media.get(clip.mediaId)?.fps || fps) : times), ...matteShape(matte.worn, worn, beforeMask, () => `ms${labelN++}`)];
       lines.push(`${matte.mask}${steps.join(",") || "null"}${worn.mask}`);
     }
     const srcPad = matte ? matte.picture : tiles === undefined ? `[${idx}:v]` : `[${idx}:g:${tiles}]`;

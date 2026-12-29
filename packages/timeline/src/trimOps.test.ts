@@ -71,6 +71,15 @@ describe("slipClip", () => {
     expect(spans(slipped, 0)).toEqual([["a", 0, 10, 0, 10], ["b", 10, 20, 26, 36]]);
   });
 
+  it.each([{ speed: 1 }, { speed: 2 }, { speed: 1, reverse: true }])("keeps a 360° camera on what it shows, as updating the clip does (%o)", over => {
+    const tl = cut(), pose = { pitch: 0, roll: 0, fov: 90, ease: "linear" as const };
+    tl.tracks[0]!.clips = [makeMediaClip("sphere", 10, 20, 0, { id: "a", ...over,
+      sphericalCamera: { yaw: 0, pitch: 0, roll: 0, fov: 90, keyframes: [{ ...pose, time: 0, yaw: 0 }, { ...pose, time: 4, yaw: 40 }] } })];
+    const slipped = applyOp(tl, { op: "slipClip", clipId: "a", delta: 2 });
+    expect(slipped.tracks[0]!.clips).toEqual(applyOp(tl, { op: "updateClip", clipId: "a", patch: { sourceIn: 12, sourceOut: 22 } }).tracks[0]!.clips);
+    expect(slipped.tracks[0]!.clips[0]).not.toMatchObject({ sphericalCamera: { keyframes: [{ time: 0 }, { time: 4 }] } });
+  });
+
   it("refuses footage before the recording starts, and clips that hold no footage", () => {
     expect(() => applyOp(cut(), { op: "slipClip", clipId: "a", delta: -1 })).toThrow("needs 1.000 s more footage");
     const tl = cut();

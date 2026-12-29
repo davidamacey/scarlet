@@ -37,6 +37,9 @@ beforeAll(async () => {
     make(square().replace("r=30", "r=24"), ...video, "-crf", "4", join(dir, "film.mp4")),
     make(square().replace("r=30", "r=24"), "-c:v", "ffv1", join(dir, "film-mask.mkv")),
     make(square(10, 1), "-frames:v", "1", join(dir, "photo.png")),
+    // A panorama whose left half is the subject.
+    make(`color=c=white:s=512x256:r=${FPS}:d=3`, ...video, "-crf", "4", join(dir, "panorama.mp4")),
+    make(`color=c=black:s=512x256:r=${FPS}:d=3,drawbox=w=256:h=256:c=white:t=fill`, ...video, "-crf", "4", join(dir, "left.mp4")),
   ]);
   await makeProxy(join(dir, "large.mp4"), join(dir, "copy.mp4"), { height: H });
 }, 120_000);
@@ -318,4 +321,33 @@ it("draws a section again when its mask's file changes, and keeps the names of s
   expect(key(worn(plain), "other")).not.toBe(key(worn(plain)));
   expect(key(worn(plain, { feather: 0.02 }))).not.toBe(key(worn(plain)));
   expect(key(plain, "other")).toBe(key(plain));
+});
+
+describe("a mask of a 360° recording", () => {
+  const more = [video("panorama", { width: 512, height: 256, duration: 3, projection: "equirectangular" }), video("left", { width: 512, height: 256, duration: 3 })];
+  const pose = { yaw: -80, pitch: 0, roll: 0, fov: 60 };
+  const camera = { ...pose, keyframes: [{ ...pose, time: 0.5, ease: "linear" as const }, { ...pose, yaw: 80, time: 1.5, ease: "linear" as const }] };
+  const turned = (over = {}) => makeMediaClip("panorama", 0, 2, 1, { id: "top", sphericalCamera: camera, subjectMask: mask({ mediaId: "left" }), ...over });
+
+  it.each([["plain", {}], ["reversed", { reverse: true }], ["frozen", { freezeFrame: true }]])("turns with the camera, %s", async (_, over) => {
+    const { pictures, graph } = await frames(edit(lower(), [turned(over)]), 1, 3, {}, more);
+    expect(graph.warnings).toEqual([]);
+    expect(pictures).toHaveLength(2 * FPS);
+    // Looking left it sees the subject, straight ahead half of it, and to the right only what is under the clip.
+    expect(count(pictures[0]!).white).toBe(W * H);
+    const ahead = count(pictures[FPS]!);
+    expect(Math.abs(ahead.white - ahead.blue)).toBeLessThan(W * H * 0.05);
+    expect(kindOf(pictures[FPS]!, 20, 90)).toBe("white");
+    expect(kindOf(pictures[FPS]!, W - 20, 90)).toBe("blue");
+    expect(count(pictures.at(-1)!).blue).toBe(W * H);
+  });
+
+  it("limits an effect to the subject, and shows the same picture paused", async () => {
+    const timeline = edit(lower(), [turned({ subjectMask: mask({ mediaId: "left", use: "effects" }), effects: [{ type: "brightness", params: { value: -1 }, enabled: true }] })]);
+    const { pictures } = await frames(timeline, 1, 3, {}, more);
+    expect(count(pictures[0]!).black).toBe(W * H);
+    expect(count(pictures.at(-1)!).white).toBe(W * H);
+    const paused = (await frames(timeline, 2, 2 + 1 / FPS, { singleFrame: true }, more)).pictures[0]!;
+    expect(paused.equals(pictures[FPS]!)).toBe(true);
+  });
 });

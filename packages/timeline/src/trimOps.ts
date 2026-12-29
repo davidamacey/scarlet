@@ -5,6 +5,8 @@
  */
 import { Clip as ClipSchema } from "./timelineSchema.js";
 import type { Clip, Timeline, Track } from "./timelineSchema.js";
+import { timelineOffsetForSource } from "./speedRamp.js";
+import { shiftSphericalCamera } from "./sphericalCamera.js";
 import { isAdjustment } from "./adjustmentClips.js";
 import { clipDuration, clipEnd, findClipLocation, meets, sourceAt } from "./time.js";
 import {
@@ -100,7 +102,9 @@ export function applyEditOp(tl: Timeline, op: EditOp, splitId: PieceId, apply: (
     case "slipClip": {
       const { track, clip } = located(tl, op.clipId, op);
       if (clip.kind !== "media") throw new OpError(`clip ${op.clipId} is a ${clip.kind} clip, and only footage slips`, op);
-      replace(track, clip, checked({ ...clip, sourceIn: clip.sourceIn + op.delta, sourceOut: clip.sourceOut + op.delta }, op));
+      // A 360° camera is aimed at what the footage shows, so it goes with it, as when `updateClip` slips a clip.
+      const camera = shiftSphericalCamera(clip.sphericalCamera, -timelineOffsetForSource(clip, clip.reverse ? -op.delta : op.delta));
+      replace(track, clip, checked({ ...clip, sourceIn: clip.sourceIn + op.delta, sourceOut: clip.sourceOut + op.delta, ...(camera && { sphericalCamera: camera }) }, op));
       return tl;
     }
     case "slideClip": {
