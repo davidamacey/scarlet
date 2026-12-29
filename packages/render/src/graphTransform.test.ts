@@ -63,6 +63,15 @@ it("asks for the original picture, not a smaller copy, under a track effect that
     expect(proxyHeightForClip(clip, asset, 960, 540, on(type)), type).toBeUndefined();
     expect(proxyHeightForClip({ ...clip, effects: on(type) }, asset, 960, 540), type).toBeUndefined();
   }
+  // A preview that draws a blur or blocks at the copy's size can read the copy. The others still need the original.
+  for (const type of ["blur", "spotBlur", "pixelate"]) {
+    expect(proxyHeightForClip(clip, asset, 960, 540, on(type), true), type).toBe(540);
+    expect(proxyHeightForClip({ ...clip, effects: on(type) }, asset, 960, 540, undefined, true), type).toBe(540);
+  }
+  for (const type of ["sharpen", "grain", "videoDenoise", "stabilize"]) {
+    expect(proxyHeightForClip(clip, asset, 960, 540, [...on("blur"), ...on(type)], true), type).toBeUndefined();
+    expect(proxyHeightForClip({ ...clip, effects: on(type) }, asset, 960, 540, on("blur"), true), type).toBeUndefined();
+  }
   // A look that is the same at any size, a track's sound, and an effect switched off leave the copy usable.
   for (const effects of [on("color"), on("lut"), on("vignette"), on("flip"), on("compressor"), on("blur", false), []]) {
     expect(proxyHeightForClip(clip, asset, 960, 540, effects)).toBe(540);

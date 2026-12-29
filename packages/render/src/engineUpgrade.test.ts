@@ -718,7 +718,7 @@ describe("engine upgrade bundle — real FFmpeg pixel and audio verification", (
     expect(progRms.right).toBeGreaterThan(progRms.left * 10);
   });
 
-  it("previews a track's blur at the strength the export has, from the footage as shot and not its small copy", async () => {
+  it("previews a track's blur at the strength the export has, from its small copy with the blur made as much smaller", async () => {
     // Stripes 16 pixels wide, and the half-size copy a preview reads in their place.
     const bars = "if(mod(floor(X/16),2),240,20)";
     await runCapture(resolveFfmpeg(), [...FFMPEG_BASE_ARGS, "-y", "-f", "lavfi", "-i",
@@ -742,9 +742,11 @@ describe("engine upgrade bundle — real FFmpeg pixel and audio verification", (
     };
     const blur = [{ type: "blur", enabled: true, params: { sigma: 6 } }];
     const fromOriginal = await preview(blur, false), withCopy = await preview(blur, true);
-    // On the original the stripes are softened and still there; on the copy the same blur all but wipes them out.
+    // On the original the stripes are softened and still there. On the copy, half the size, the blur reaches half as far
+    // and leaves them as they are there: at its full reach it all but wiped them out.
     expect(fromOriginal.contrast).toBeGreaterThan(80);
-    expect(withCopy).toEqual({ contrast: fromOriginal.contrast, asked: 0 });
+    expect(withCopy.asked).toBe(1);
+    expect(Math.abs(withCopy.contrast - fromOriginal.contrast)).toBeLessThan(8);
     // A look that doesn't work in pixels, and a track's sound effects, still preview from the small copy.
     expect((await preview([{ type: "saturation", enabled: true, params: { value: 1.2 } }, { type: "compressor", enabled: true, params: {} }], true)).asked).toBe(1);
     expect((await preview([{ type: "blur", enabled: false, params: { sigma: 6 } }], true)).asked).toBe(1);

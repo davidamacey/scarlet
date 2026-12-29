@@ -48,7 +48,7 @@ import { seekInput } from "./matroskaSeek.js";
 import { NO_INDEX, OWN_CLOCK, PICTURE_EDGE, ROUNDED, beatOf, breaksRate, counted, declaredRate, earlyEnd, exactRate, fromMoment, hair, hasSteadyRate, heldFrames, isUneven, nearsEnd, onScreenSeek, opensWithin, pictureAt, pictureEnd, pictureFrom, pictureOn, promisesRate, showsUntil, standsStill, timedHolds } from "./pictureSeek.js";
 import { packedGraphicPath, restoreGraphicFile } from "./graphicRestore.js";
 import { checkedGraphicFile } from "./graphicKey.js";
-import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, hasSdrGrade, logConversionFilters, onlyColors, playedEffects, staticOnStill } from "./effects.js";
+import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, hasPixelSizedEffect, hasSdrGrade, logConversionFilters, onlyColors, playedEffects, staticOnStill } from "./effects.js";
 import { convertTransfer, transferTag } from "./hdrConversion.js";
 import { canZscale, stillLookFilters, toneMapChain, type HdrTransfer, type SdrLook } from "./hdr.js";
 import { clipSoundContext, heardFades, isStretchedPart, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride, withSoundContext, type SectionClock } from "./masterSound.js";
@@ -275,6 +275,8 @@ interface MediaPicture {
   source?: { width?: number; height?: number; hasAlpha?: boolean; sar?: number };
   /** Merged clip + track effects. */
   effects: Effect[];
+  /** Pixels of the preview copy read for each of the source's, where its effects are measured in pixels (`EffectContext.pixelScale`). */
+  pixelScale?: number;
   /** Exact source window `[start, end]` read for this visible placement. */
   sourceWindow?: SourceWindow;
   /** Precomputed speed-ramp slices when `clip.speedKeyframes` is active. */
@@ -599,7 +601,7 @@ async function writeFilterGraph(
     return Math.max(clip.sourceIn, end - (rate ? 1 / rate : 0));
   };
 
-  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { copyOpaque, still, tiles, cudaScale, resizes, unpaired, sharedStart, opening, clock, held, heldStatic, short, filled, trimByEnd, lag = 0, repeats, sourceYuv, colors, toneMap, stillLook, shrinks, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
+  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { copyOpaque, still, tiles, cudaScale, resizes, unpaired, sharedStart, opening, clock, held, heldStatic, short, filled, trimByEnd, lag = 0, repeats, sourceYuv, colors, toneMap, stillLook, shrinks, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, pixelScale, sourceWindow, rampSlices }: MediaPicture) => {
     const speed = clip.speed ?? 1;
     const tenBit = !!hdrOutput && !!sourceHdr;
     const freeze = Boolean(clip.freezeFrame) || Boolean(heldStatic);
@@ -613,7 +615,7 @@ async function writeFilterGraph(
     const div = speed !== 1 && !still ? `/${fnum(speed)}` : "";
     const localStart = videoClockStart(clip, p.local0, clipEffects);
     const pictureFilters = effectFilters(clipEffects, "video", {
-      ...effectCtx, sourceYuv, still, tenBit: tenBit && !source?.hasAlpha, constantAlpha: opaque && !still && !freeze && staticOnStill(clipEffects),
+      ...effectCtx, sourceYuv, still, tenBit: tenBit && !source?.hasAlpha, constantAlpha: opaque && !still && !freeze && staticOnStill(clipEffects), pixelScale,
       gradeClock: {
         localStart, sourceStart: reversed ? reverseFrameStart(clip, sourceWindow?.end ?? clip.sourceOut) : (sourceWindow?.start ?? clip.sourceIn),
         speed: freeze || still || opts.singleFrame ? 0 : reversed ? -speed : speed, ramp: rampSlices,
@@ -1200,7 +1202,7 @@ async function writeFilterGraph(
       // video track needs its actual visible window calculated below instead.
       const first = asset.previewClock?.videoStart ?? (await verifiedProbe(asset))?.videoStart;
       if (first !== 0 || clip.sourceIn < 0) return false;
-      const needed = proxyHeightForClip(clip, asset, W, H, effects);
+      const needed = proxyHeightForClip(clip, asset, W, H, effects, true);
       if (needed === undefined) return true;
       const win = mediaSourceWindow(clip, p.local0, p.vis);
       const proxy = await previewCopy(opts.pictureSource, asset, win.start, win.start + win.duration, needed, false);
@@ -1346,7 +1348,8 @@ async function writeFilterGraph(
         }
         let proxy: { file: string; start: number } | undefined;
         if (!clip.sphericalCamera && !hdrOutput && opts.pictureSource && !still && !(freeze && opts.singleFrame) && !reversed && !ramped) {
-          const needed = proxyHeightForClip(clip, asset, W, H, track.effects);
+          // Only a preview reads a copy, and draws a blur on it at the copy's size (`pixelScale`).
+          const needed = proxyHeightForClip(clip, asset, W, H, track.effects, true);
           // A moving preview may stretch a copy a little; a still is read at the size it's shown.
           if (needed !== undefined) proxy = selected.has(clip) ? selected.get(clip)
             : await previewCopy(opts.pictureSource, asset, pictureSeek, pictureSeek + pictureDuration, needed, !!opts.singleFrame);
@@ -1354,6 +1357,15 @@ async function writeFilterGraph(
           if (clock && proxy && proxy.start > pictureSeek + 1e-6) proxy = undefined;
           // A held picture needs the recording's own time origin, not a partial copy's offset.
           if ((freeze || heldStatic) && proxy && proxy.start !== 0) proxy = undefined;
+        }
+        // A blur's reach and a block's size are in the source's pixels. On the copy they are as much smaller as it is, which
+        // its own height tells. Without that, the original is read.
+        let pixelScale: number | undefined;
+        if (proxy && hasPixelSizedEffect(clipEffects)) {
+          const copyHeight = (await probeMedia(proxy.file, { ffprobePath: opts.ffprobePath, signal: opts.signal })
+            .catch(() => { opts.signal?.throwIfAborted(); return undefined; }))?.height;
+          if (copyHeight && asset.height) pixelScale = copyHeight / asset.height;
+          else proxy = undefined;
         }
         // A file that promises a steady rate can stand still all the same. Its copy tells without opening the original.
         if (moving && steady && promisesRate(file) && !shared) {
@@ -1558,6 +1570,7 @@ async function writeFilterGraph(
           // A single frame has no frames to share a mask with. Audio, disabled, and opaque-preserving video effects keep alpha fixed.
           opaque: !opts.singleFrame && asset.hasAlpha === false && !hasAlphaVaryingEffect(pictureEffects, false),
           effects: pictureEffects,
+          pixelScale,
           sourceWindow: visWin,
           rampSlices,
         });
