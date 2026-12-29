@@ -520,3 +520,38 @@ it("gives an unresolved todo marker saved alongside clip edits its own Needs rev
     expect.objectContaining({ id: "mk_sponsor_slot", resolved: true }),
   ]);
 });
+
+/**
+ * A camera recording kept as 0–10 s and 12–20 s, one word a second (#i at i.2–i.6 s), with a song beside it. The cut at
+ * 10 s on the timeline took out words #10 and #11.
+ */
+function cutInterview() {
+  const { ctx } = workspace;
+  ctx.repos.projects.putMedia(project.id, { id: "camera", name: "Interview", path: "camera.mp4", kind: "video", duration: 60, hasVideo: true, hasAudio: true }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "song", name: "Song", path: "song.wav", kind: "audio", duration: 60, hasAudio: true }, "ready");
+  const words = Array.from({ length: 20 }, (_, i) => ({ text: `w${i}`, start: i + 0.2, end: i + 0.6 }));
+  ctx.repos.transcripts.put({ id: "tr_camera", projectId: project.id, mediaId: "camera",
+    segments: [{ id: "s0", text: words.map(w => w.text).join(" "), start: 0.2, end: 19.6, words }] });
+  const base = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 10 }, { start: 12, end: 20 }]), { parent: null });
+  ctx.repos.projects.update(project.id, { head: base.version });
+  const [left, right] = base.tracks[0]!.clips;
+  return { base, left: left!.id, right: right!.id };
+}
+
+/** The error a proposal of these ops is refused with, or its status when it is saved. */
+async function refusal(ops: unknown[]) {
+  const res = await api("POST", `/projects/${project.id}/changes?summary=true`, { description: "Editor's edit", skipRender: true, ops });
+  return res.status === 201 ? 201 : (await res.json() as { error: { code: string } }).error.code;
+}
+
+it("refuses a clip whose source range is empty or runs past the end of its recording, and lets an image run as long as asked", async () => {
+  const { right } = cutInterview();
+  workspace.ctx.repos.projects.putMedia(project.id, { id: "still", name: "Still", path: "still.png", kind: "image", duration: 5, hasAudio: false }, "ready");
+  const trim = (patch: object) => refusal([{ op: "updateClip", clipId: right, patch }]);
+  expect(await trim({ sourceIn: 15, sourceOut: 14 })).toBe("source_out_of_range");
+  expect(await trim({ sourceOut: 61 })).toBe("source_out_of_range");
+  expect(await trim({ sourceIn: 50, sourceOut: 52 })).toBe(201);
+  // A cut ending on the last frame can round a little past the end of the file.
+  expect(await trim({ sourceOut: 60.02 })).toBe(201);
+  expect(await refusal([{ op: "addClip", trackId: "v1", clip: { id: "card", kind: "media", mediaId: "still", timelineIn: 18, sourceIn: 0, sourceOut: 30 } }])).toBe(201);
+});
