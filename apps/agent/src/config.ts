@@ -36,7 +36,7 @@ export interface AgentConfig {
 }
 
 export interface ContextSizes {
-  /** The model's context length. Claude Code knows its own models' and takes 200,000 for one it doesn't recognise. */
+  /** The model's context length. Claude Code knows its own models'; for one it doesn't recognise it takes 1,000,000 (200,000 before 2.1.323). */
   contextTokens?: number;
   /** Summarize the session so far once it holds this many tokens, at least 100,000. */
   compactTokens?: number;
