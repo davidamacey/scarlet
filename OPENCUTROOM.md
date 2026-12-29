@@ -5,6 +5,8 @@ This branch, `opencutroom/v0.1.1666`, is Scarlet's upstream tag `v0.1.1666` plus
 OpenCutRoom is a self-hosted video editor that uses Scarlet's engine. It applies these changes as patches
 (`engine/patches/0001`-`0026` in its repository) to the pinned tag when it builds.
 
+The same changes on the newer tag `v0.1.1683` are on the branch `opencutroom/v0.1.1683`.
+
 Scarlet is MIT licensed, copyright Forward Future. These changes are offered under the same MIT licence; see
 [`LICENSE`](LICENSE).
 
@@ -52,26 +54,33 @@ Paths are under `apps/` or `packages/` (`render` is `packages/render/src`, `serv
 ## Fix branches for upstream
 
 General bug fixes that stand alone are prepared as branches from upstream `main` (`v0.1.1683`), one pull request each,
-so they can be reviewed without this branch. All build, type-check and lint results below are on Linux with Node 22 and
-FFmpeg 9.1. "Not finished" and "not run" mean just that: run them before opening the pull request.
+so they can be reviewed without this branch. All ten are ready. The results are from Linux with Node 22 and FFmpeg 9.1;
+macOS and Windows were not tried. On every branch the build, type check, lint and Scarlet's own pull request rules
+(`.github/scripts/pr-rules.mjs`) pass. "Without" is the same test files run with the branch's source change taken out.
 
-| Branch | Fix | Type check and lint | Tests |
+| Branch | Fix | Its tests | Without the change |
 | --- | --- | --- | --- |
-| `upstream/ntsc-frame-rate` | from change 1 | passed | render: finished; only the 20 `soundParts` failures that `main` has too |
-| `upstream/variable-rate-handoff` | from change 2 | passed | timeline: passed; server: not finished |
-| `upstream/compiled-skills-seed` | from change 4 | passed | server: not finished |
-| `upstream/soundtrack-parts-ffmpeg9` | not in the list above; found while testing | passed | `soundParts.test.ts`: 26 passed; full render suite not finished |
-| `upstream/http-propose-ops` | from change 4 | not run | not run |
-| `upstream/refuse-bad-clip-values` | from changes 4 and 6 | not run | not run |
-| `upstream/mix-name-in-exports` | from changes 7 and 8 | not run | not run |
-| `upstream/deleted-project-404` | change 11 | not run | not run |
-| `upstream/render-named-mix` | change 15 | not run | not run |
-| `upstream/remux-test-rounding` | from change 16 | not run | not run |
+| `upstream/remux-test-rounding` | from change 16 | `renders`: 58 passed | the change is the test; `main` fails 1 |
+| `upstream/compiled-skills-seed` | from change 4 | `cli`: 24 passed | 1 fails |
+| `upstream/render-named-mix` | change 15 | `branchAspectRender`: 2 passed | 1 fails |
+| `upstream/soundtrack-parts-ffmpeg9` | not in the list above; found while testing | `soundParts`: 26 passed | 20 fail |
+| `upstream/ntsc-frame-rate` | from change 1 | `render`: 167 passed; `nativeFrames`: 57 passed | 8 fail |
+| `upstream/deleted-project-404` | change 11 | `media`: 83 passed; `renders`: 58 passed, 1 failed (the remux test that fails on `main`) | 5 more fail |
+| `upstream/variable-rate-handoff` | from change 2 | `handoff` (server 14, timeline 45): passed | 2 fail |
+| `upstream/refuse-bad-clip-values` | from changes 4 and 6 | `changes`: 19 passed | 3 fail |
+| `upstream/mix-name-in-exports` | from changes 7 and 8 | six files, 513 passed | 7 fail |
+| `upstream/http-propose-ops` | from change 4 | `changes`: 20 passed | 4 fail |
 
-Failing on an unchanged upstream `main` here: 20 tests in `packages/render/src/soundParts.test.ts` (fixed by
-`upstream/soundtrack-parts-ffmpeg9`) and 3 in `apps/server`: the remux rounding test (fixed by
-`upstream/remux-test-rounding`), the beat-reading test in `perception.test.ts`, which times out and leaves its FFmpeg
-running, and a caption-font cache test in `renderKeys.test.ts`. Timeline, shared, MCP and web tests passed.
+With all ten merged together, the whole test suites of the timeline, shared, MCP, agent, web and render packages
+passed. The server suite had 5648 passed and 2 failed, the two below, which fail on `main` here too.
+
+Two tests fail on an unchanged `main` here for reasons of the computer, not of Scarlet, so there is no branch for them:
+
+- The beat-reading test in `apps/server/src/routes/perception.test.ts` times out. FFmpeg 9.1's AAC encoder never returns
+  for that click track in mono at 192 kb/s, and ignores a request to stop, so the process stays. FFmpeg 6.1 encodes it
+  at once, and so does 9.1 in stereo, at 128 or 256 kb/s, or with `-aac_coder fast`.
+- The caption-font test in `apps/server/src/services/renderKeys.test.ts` needs Chrome. Without one, captions are drawn by
+  FFmpeg, which does not read the test's `.woff2`, so changing that file changes nothing. It passes with a Chrome path set.
 
 Features are larger and stack on each other, so they are better discussed with the maintainers first. A change to what
 the model reads (tool descriptions, skills, the prompt) has its own evaluation rules in `AGENTS.md`.
