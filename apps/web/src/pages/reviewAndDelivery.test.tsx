@@ -1653,9 +1653,9 @@ it("shows the current audio track in the timeline export summary when a recordin
   useProjectStore.setState({ current: { ...data, media: [cam], timeline } });
   await show(<ExportSheet hasCut onClose={() => {}} />);
   await click(buttonByText("Timeline")!);
-  expect(container.textContent).toContain("“Interview.mov” has 2 audio tracks. Scarlet uses Track 1.");
+  expect(container.textContent).toContain("“Interview.mov” has 2 audio tracks. OpenCutRoom uses Track 1.");
   await act(async () => dispatchWsEvent({ type: "media.updated", projectId: PRJ, media: { ...cam, audioTrack: 1 } }));
-  expect(container.textContent).toContain("Scarlet uses Track 2.");
+  expect(container.textContent).toContain("OpenCutRoom uses Track 2.");
 });
 
 it("offers processed WAV files only in the Timeline tab’s folded audio options", async () => {

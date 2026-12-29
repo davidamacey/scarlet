@@ -595,6 +595,14 @@ describe("a hold near the end of its recording", () => {
 });
 
 describe("what doesn't carry over", () => {
+  it("says in the Read me that OpenCutRoom exported it", () => {
+    const text = handoffReadMe({ projectName: "Interview", timelineFiles: { fcpxml: "Interview.fcpxml", otio: "Interview.otio", premiere: "Interview Premiere.xml" },
+      captionFiles: [], processedAudio: ["Audio/mix.wav"], losses: [], warnings: [] });
+    expect(text).toContain("Exported from OpenCutRoom to finish the edit in another app.");
+    expect(text).toContain("Use the final mix for OpenCutRoom’s finished sound");
+    expect(text).not.toContain("Scarlet");
+  });
+
   it("names the track heard in the edit in both the export summary and the saved Read me", () => {
     const project = project30();
     const cam = project.media[0]!;
@@ -607,11 +615,11 @@ describe("what doesn't carry over", () => {
     expect(handoffLosses(project, tl)).toEqual(losses);
     const text = handoffReadMe({ projectName: project.name, timelineFiles: { fcpxml: "Interview.fcpxml", otio: "Interview.otio", premiere: "Interview Premiere.xml" },
       captionFiles: [], losses, warnings: [] });
-    expect(text).toContain("“cam.mov” has 2 audio tracks. Scarlet uses Track 2.");
+    expect(text).toContain("“cam.mov” has 2 audio tracks. OpenCutRoom uses Track 2.");
     // Only the probe knows the count on an older recording. The clip overrides the file's selection.
     delete cam.audioStreams;
     tl.tracks[0]!.clips = [makeMediaClip("cam", 0, 5, 0, { audioTrack: 0 })];
-    expect(handoffLosses(project, tl, sources)[0]?.what).toContain("Scarlet uses Track 1.");
+    expect(handoffLosses(project, tl, sources)[0]?.what).toContain("OpenCutRoom uses Track 1.");
     expect(handoffLosses(project, tl)).toEqual([]);
   });
 
@@ -909,6 +917,6 @@ describe("opacity keyframes in the timeline files", () => {
     const otio = toOtio(project, tl, { sources }) as { tracks: { children: Array<{ children: Array<{ metadata: { scarlet: Record<string, unknown> } }> }> } };
     expect(otio.tracks.children[0]!.children[0]!.metadata.scarlet.opacityKeyframes).toEqual(tl.tracks[0]!.clips[0]!.kind === "media" && tl.tracks[0]!.clips[0]!.opacityKeyframes);
     expect(handoffLosses(project, tl, sources).map(l => l.what))
-      .toContain("Opacity keyframes on “cam.mov” in the OTIO file (other apps play it at one opacity; Scarlet reads them back)");
+      .toContain("Opacity keyframes on “cam.mov” in the OTIO file (other apps play it at one opacity; OpenCutRoom reads them back)");
   });
 });

@@ -372,7 +372,7 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
       losses.push({ at: clip.timelineIn, what: `${EFFECT_NAMES[effect.type] ?? effect.type}${moving} on “${name}”` });
     }
     if (clip.opacityKeyframes?.length) {
-      losses.push({ at: clip.timelineIn, what: `Opacity keyframes on “${name}” in the OTIO file (other apps play it at one opacity; Scarlet reads them back)` });
+      losses.push({ at: clip.timelineIn, what: `Opacity keyframes on “${name}” in the OTIO file (other apps play it at one opacity; OpenCutRoom reads them back)` });
     }
     if (clip.transform && (clip.transform.cropLeft || clip.transform.cropRight || clip.transform.cropTop || clip.transform.cropBottom)) {
       losses.push({ at: clip.timelineIn, what: `Crop on “${name}” in Premiere` });
@@ -416,7 +416,7 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
       if (clip.blendMode && clip.blendMode !== "normal") losses.push({ at: clip.timelineIn, what: `${clip.blendMode} blend mode on a color card` });
       if (clip.transform?.borderWidth) losses.push({ at: clip.timelineIn, what: "Layer border on a color card" });
       if (clip.transform?.shadow) losses.push({ at: clip.timelineIn, what: "Drop shadow on a color card" });
-      if (clip.opacityKeyframes?.length) losses.push({ at: clip.timelineIn, what: "Opacity keyframes on a color card in the OTIO file (other apps play it at one opacity; Scarlet reads them back)" });
+      if (clip.opacityKeyframes?.length) losses.push({ at: clip.timelineIn, what: "Opacity keyframes on a color card in the OTIO file (other apps play it at one opacity; OpenCutRoom reads them back)" });
     }
   }
   if (directions) losses.push({ what: "Which way a push, slide or wipe moves: set it on the join" });
@@ -440,7 +440,7 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
     if (streams < 2) continue;
     const selected = choices?.size === 1 ? choices.values().next().value : undefined;
     const check = typeof selected === "number" && selected < streams
-      ? `Scarlet uses Track ${selected + 1}. Check the selection after import.`
+      ? `OpenCutRoom uses Track ${selected + 1}. Check the selection after import.`
       : "Check which tracks are on after import.";
     losses.push({ what: `“${asset.name}” has ${streams} audio tracks. ${check}` });
   }
@@ -481,7 +481,7 @@ export interface ReadMeInput {
 export function handoffReadMe(input: ReadMeInput): string {
   const lines = [
     `${input.projectName}`,
-    "Exported from Scarlet to finish the edit in another app.",
+    "Exported from OpenCutRoom to finish the edit in another app.",
     "",
     "DaVinci Resolve",
     `  File > Import > Timeline…, then choose ${input.timelineFiles.fcpxml}.`,
@@ -515,7 +515,7 @@ export function handoffReadMe(input: ReadMeInput): string {
       "Extending a cut reveals the adjacent mix. Use the original XML for source handles or separate microphones.");
     lines.push("", "Processed audio", ...input.processedAudio.map(file => `  ${file}`),
       "  Place the WAV files at the start of the timeline and mute the original sound.",
-      "  Use the final mix for Scarlet’s finished sound, or the separate tracks to mix it yourself.",
+      "  Use the final mix for OpenCutRoom’s finished sound, or the separate tracks to mix it yourself.",
       "  Only the final mix includes master effects. Audio effects are baked into the WAV files.");
   } else if (input.processedAudio) {
     lines.push("", "No WAV files were made because the timeline has no audible tracks.");
