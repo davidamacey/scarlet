@@ -141,10 +141,11 @@ async function runServe(argv: string[]) {
   const port = Number(args.port ?? process.env.SCARLET_PORT ?? (solo ? 0 : 4000));
   const dataDir = resolve(String(args.data ?? process.env.SCARLET_DATA ?? "./data"));
   // When running from source the repo's skills/ dir is preferred; the compiled
-  // engine falls back to the set bundled at build time.
+  // engine falls back to the set bundled at build time. Compiled, this file's path is the binary's, and a skills/ folder
+  // three levels above it is whatever holds the binary, not Scarlet's checkout.
   let defaultSeed: string | undefined;
   try {
-    defaultSeed = resolve(dirname(fileURLToPath(import.meta.url)), "../../../skills");
+    defaultSeed = isSea() ? undefined : resolve(dirname(fileURLToPath(import.meta.url)), "../../../skills");
   } catch {
     defaultSeed = undefined;
   }
