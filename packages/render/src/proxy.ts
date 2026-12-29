@@ -4,6 +4,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { previewPixelHeight, type AudioTrackSelection } from "@scarlet/timeline";
 import { audioMapArgs } from "./audioTrack.js";
@@ -50,6 +51,8 @@ export interface ProxyOptions {
   log?: LogConversion;
   /** Keep an alpha channel in a lightweight ProRes 4444 `.mov` preview copy instead of H.264 `.mp4`. */
   preserveAlpha?: boolean;
+  /** A copy encoded in software takes a few threads for each step, at the lowest priority. One the graphics chip encodes doesn't change. */
+  gentle?: boolean;
   onProgress?: (fraction: number) => void;
   onFallback?: (stage: "decode" | "encode") => void;
   signal?: AbortSignal;
@@ -67,6 +70,9 @@ export interface ProxyResult {
   /** Why a hardware encoder was passed over or given up on, when one was. */
   warnings: string[];
 }
+
+/** A quarter of the cores, four at most, for each of decoding, scaling and encoding: playback and exports get the rest. */
+const gentleThreads = () => String(Math.max(1, Math.min(4, Math.floor(availableParallelism() / 4))));
 
 /** One checkpoint of a preview copy: its file and the source seconds it holds. */
 interface Part { index: number; name: string; path: string; start: number; end: number }
@@ -232,6 +238,13 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
       ? videoArgs(probe, height, encoding!, opts, hardwareDecode, [...await toneMapFilters(probe.color?.hdr, opts.ffmpegPath, probe.color?.sdrLook), ...stripAmbient, ...logConversionFilters(opts.log), ...fromRgb], chip)
       : undefined;
 
+  const lowPriority = !!opts.gentle && encoder === "libx264";
+  if (lowPriority && video) {
+    const threads = gentleThreads();
+    video.input.push("-filter_threads", threads, "-threads", threads);
+    video.output.push("-threads", threads);
+  }
+
   // A transparent copy is always decoded on the CPU, so there `hardwareDecode` is false only once this has failed.
   const held = alphaProxy && hardwareDecode && !opts.range && probe.videoCodec === "prores" ? await heldPictures(input, probe, opts) : undefined;
   if (held && video) {
@@ -278,7 +291,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
     const PARTS = 0.9;
     // The sound needs no picture decoding, so it is encoded while the parts are rather than after them.
     const heard = { audioTrack: opts.audioTrack, audioStreamCount: probe.audioStreams?.length };
-    const sound = probe.hasAudio ? encodeSound(input, join(dir, randomUUID() + ".sound.m4a"), heard, opts) : undefined;
+    const sound = probe.hasAudio ? encodeSound(input, join(dir, randomUUID() + ".sound.m4a"), heard, { ...opts, lowPriority }) : undefined;
     const all: Part[] = [];
     for (let i = 0; i * span < pictureDuration - 0.000001; i++) {
       // A VFR checkpoint can begin between pictures. Older parts after the first rounded that offset to milliseconds.
@@ -302,7 +315,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
       try {
         await encodeWithSeek(["-y", ...inputArgs, "-ss", String(part.start), ...await seekInput(input, part.start, { signal, ffmpegPath: opts.ffmpegPath }),
           "-t", String(part.end - part.start), "-map", "0:v:0", ...video!.output, "-movie_timescale", "1000000", "-an", temp], {
-          ffmpegPath: opts.ffmpegPath, signal,
+          ffmpegPath: opts.ffmpegPath, signal, lowPriority,
           onProgress: t => {
             if (published.has(part.index)) return;
             making.set(part.index, Math.max(making.get(part.index) ?? 0, Math.min(part.end - part.start, t)));
@@ -408,7 +421,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
           ? [...LOCAL_MEDIA_INPUT, "-i", await sound.ready(), "-map", "0:v:0", "-map", "1:a:0", "-c:a", "copy"]
           : ["-map", "0:v:0", "-an"];
         await runFfmpeg(["-y", "-f", "concat", "-safe", "1", "-i", manifest, ...audio,
-          "-c:v", "copy", "-movflags", "+faststart", output], { signal: opts.signal, ffmpegPath: opts.ffmpegPath,
+          "-c:v", "copy", "-movflags", "+faststart", output], { signal: opts.signal, ffmpegPath: opts.ffmpegPath, lowPriority,
           onProgress: opts.onProgress && (t => opts.onProgress!(PARTS + (1 - PARTS) * Math.min(1, t / Math.max(probe.duration, pictureDuration)))) });
       } finally { await removeTemporary(manifest); }
     } finally { await sound?.stop(); }
@@ -448,6 +461,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
     await encodeWithSeek(args, {
       ffmpegPath: opts.ffmpegPath,
       signal: opts.signal,
+      lowPriority,
       onProgress: opts.onProgress
         ? (t) => opts.onProgress!(duration > 0 ? Math.min(1, t / duration) : 0)
         : undefined,
@@ -462,11 +476,11 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
  * Encode a preview copy's sound alone from the original, as the one-pass copy does, into `file`. `ready` gives the
  * file once it is complete; `stop` ends the encode if it still runs and removes the file.
  */
-function encodeSound(input: string, file: string, heard: { audioTrack?: AudioTrackSelection; audioStreamCount?: number }, opts: ProxyOptions) {
+function encodeSound(input: string, file: string, heard: { audioTrack?: AudioTrackSelection; audioStreamCount?: number }, opts: ProxyOptions & { lowPriority: boolean }) {
   const stopped = new AbortController();
   const signal = opts.signal ? AbortSignal.any([opts.signal, stopped.signal]) : stopped.signal;
   const job = runFfmpeg(["-y", ...LOCAL_MEDIA_INPUT, "-i", input, "-vn",
-    ...audioMapArgs(heard, { channelLayout: "stereo", label: "pa" }), ...PROXY_AUDIO, file], { ffmpegPath: opts.ffmpegPath, signal });
+    ...audioMapArgs(heard, { channelLayout: "stereo", label: "pa" }), ...PROXY_AUDIO, file], { ffmpegPath: opts.ffmpegPath, signal, lowPriority: opts.lowPriority });
   // Its failure is reported when the file is asked for; a copy stopped early never asks.
   job.catch(() => {});
   return {

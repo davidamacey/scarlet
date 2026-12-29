@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os, { tmpdir } from "node:os";
-import { join } from "node:path";
-import { expect, it, vi, onTestFinished } from "vitest";
+import { basename, join } from "node:path";
+import { describe, expect, it, vi, onTestFinished } from "vitest";
 import { createProject } from "@scarlet/timeline";
 import type { SourceCacheStatus } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
@@ -50,7 +50,7 @@ function allowBackgroundCaching() {
  * An engine with one project of two ready videos and a voice recording. An encode hangs until it is stopped, as a
  * long one does, until `finish` lets them complete. `reopen` quits the engine and launches it again on the same library.
  */
-async function withVideos(render: Partial<RenderAdapter>, options: { prepareSourceProxies?: boolean },
+async function withVideos(render: Partial<RenderAdapter>, options: { prepareSourceProxies?: boolean; softwareSourceProxies?: boolean },
   run: (engine: { app(): ScarletApp; reopen(): Promise<void>; projectId: string; encode: ReturnType<typeof vi.fn<RenderAdapter["makeProxy"]>>;
     expectEncodes(count: number): Promise<void>; finish(): void; settle(): Promise<void>; states(): Promise<Record<string, string>>;
     api(method: string, path: string, body?: unknown): Promise<Response> }) => Promise<void>) {
@@ -506,6 +506,66 @@ it("caches portrait video at the same short-edge resolution as landscape and reo
     await engine.reopen();
     expect(await engine.states()).toEqual({ first: "ready", second: "uncached" });
   }));
+
+describe("without a GPU encoder, on a server asked to make copies in software", () => {
+  const onServer = { prepareSourceProxies: true, softwareSourceProxies: true };
+  const noGpu = { hardwareProxies: async () => false };
+  type Engine = Parameters<Parameters<typeof withVideos>[2]>[0];
+  const sized = (engine: Engine, id: string, height: number) => {
+    const { projects } = engine.app().ctx.repos;
+    projects.putMedia(engine.projectId, { ...projects.getMedia(id)!, width: Math.round(height * 16 / 9), height }, "ready");
+  };
+
+  it("copies videos taller than the preview one at a time and gently, and never again", () => withVideos(noGpu, onServer, async engine => {
+    allowBackgroundCaching();
+    const { ctx } = engine.app();
+    sized(engine, "first", 2160);
+    sized(engine, "second", 1080);
+    let running = 0, most = 0;
+    engine.encode.mockImplementation(async (_, file) => {
+      most = Math.max(most, ++running);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      writeFileSync(file, "complete");
+      running--;
+    });
+    prepareSourceProxies(ctx, ["first", "second"]);
+    await engine.settle();
+    expect(engine.encode.mock.calls.map(([input, , opts]) => [basename(input), opts.gentle])).toEqual([["first.mov", true], ["second.mov", true]]);
+    expect(most).toBe(1);
+    prepareSourceProxies(ctx, ["first", "second"]);
+    await engine.settle();
+    expect(engine.encode).toHaveBeenCalledTimes(2);
+  }));
+
+  it("leaves a video no taller than the preview, or of unknown size, as it is", () => withVideos(noGpu, onServer, async engine => {
+    allowBackgroundCaching();
+    sized(engine, "first", engine.app().ctx.settings().render.previewHeight);
+    engine.finish();
+    prepareSourceProxies(engine.app().ctx, ["first", "second"]);
+    await engine.settle();
+    expect(engine.encode).not.toHaveBeenCalled();
+  }));
+
+  it("starts no copy while the disk is nearly full, and makes it once there is room", () => withVideos(noGpu, onServer, async engine => {
+    allowBackgroundCaching();
+    const { ctx } = engine.app();
+    sized(engine, "first", 2160);
+    const full = vi.spyOn(storage, "isLibraryDiskCritical").mockReturnValue(true);
+    const disk = vi.spyOn(storage, "libraryDisk").mockResolvedValue({ freeBytes: 1024 ** 3, totalBytes: 32 * 1024 ** 3, low: true });
+    const prune = vi.spyOn(storage, "relieveDiskSpaceIfLow").mockResolvedValue(undefined);
+    onTestFinished(() => { full.mockRestore(); disk.mockRestore(); prune.mockRestore(); });
+    engine.finish();
+    prepareSourceProxies(ctx, ["first"]);
+    await engine.settle();
+    expect(await engine.states()).toMatchObject({ first: "uncached, queued" });
+    expect(engine.encode).not.toHaveBeenCalled();
+    full.mockReturnValue(false);
+    disk.mockResolvedValue({ freeBytes: 16 * 1024 ** 3, totalBytes: 32 * 1024 ** 3, low: false });
+    ctx.renders.onMemoryChange();
+    await engine.settle();
+    expect(await engine.states()).toMatchObject({ first: "ready" });
+  }));
+});
 
 it("automatically prepares lightweight .mov preview copies for large transparent graphics even without a GPU encoder", () =>
   withVideos({ hardwareProxies: async () => false }, { prepareSourceProxies: true }, async engine => {

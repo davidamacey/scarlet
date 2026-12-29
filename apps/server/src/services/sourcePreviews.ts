@@ -156,6 +156,7 @@ class SourcePreviews {
           height, audioTrack: media.audioTrack, hwaccel: ctx.settings().render.hwaccel, signal,
           ...(checkpointDir ? { checkpointDir, checkpointConcurrency } : {}),
           ...(ext === ".mov" ? { preserveAlpha: true } : {}),
+          ...(ctx.options.softwareSourceProxies ? { gentle: true } : {}),
           takePriorityTime: () => takePriorityTime(ctx, media.id),
           onFallback: stage => ctx.log(`[media] proxy_fallback ${target} stage=${stage}`),
           onProgress: p => { job.progress = p; job.remainingSeconds = timeLeft(p); },
@@ -362,7 +363,8 @@ const statusFailures = new WeakMap<Ctx, ReturnType<typeof throttledLog>>();
 const proxyFallbacks = new WeakMap<Ctx, ReturnType<typeof throttledLog>>();
 
 /**
- * Prepare complete proxies at the editing resolution, one source at a time, when the GPU can encode them.
+ * Prepare complete proxies at the editing resolution, one source at a time, when the GPU can encode them, or in
+ * software where the operator asked for that (`softwareSourceProxies`).
  * Cut previews then decode small pictures with frequent keyframes instead of the originals.
  */
 export function prepareSourceProxies(ctx: Ctx, mediaIds: Iterable<string>, request: boolean | "import" = false): void {
@@ -373,12 +375,16 @@ export function prepareSourceProxies(ctx: Ctx, mediaIds: Iterable<string>, reque
   if (!ids.length) return;
   const previewHeight = ctx.settings().render.previewHeight;
   const videos: string[] = [];
+  /** Those a copy makes smaller. One no taller than the preview isn't worth a software encode. */
+  const tall: string[] = [];
   const graphics: string[] = [];
   for (const id of ids) {
     const media = ctx.repos.projects.getMedia(id);
     if (!media || media.status !== "ready") continue;
-    if (media.kind === "video" && media.duration) videos.push(id);
-    else if (isCacheableGraphic(media, previewHeight)) graphics.push(id);
+    if (media.kind === "video" && media.duration) {
+      videos.push(id);
+      if (media.height && media.height > previewPixelHeight(media, previewHeight)) tall.push(id);
+    } else if (isCacheableGraphic(media, previewHeight)) graphics.push(id);
   }
   const enqueueMissing = async (batch: string[]) => {
     // A playback section asks again as it starts. Check the same track, source stamp, size and
@@ -404,7 +410,10 @@ export function prepareSourceProxies(ctx: Ctx, mediaIds: Iterable<string>, reque
   // The GPU answers before a video joins the queue, so only one that will be cached is written down as waiting.
   if (videos.length && ctx.render.hardwareProxies) {
     void ctx.track(ctx.render.hardwareProxies(ctx.settings().render.hwaccel)
-      .then(gpu => gpu ? enqueueMissing(videos) : undefined)
+      .then(gpu => {
+        const wanted = gpu ? videos : ctx.options.softwareSourceProxies ? tall : [];
+        return wanted.length ? enqueueMissing(wanted) : undefined;
+      })
       .catch(error => { if (!ctx.shutdown.aborted) ctx.log(`[media] couldn’t check for a GPU to prepare ${videos.length} source ${videos.length === 1 ? "proxy" : "proxies"}: ${error}`); }));
   }
 }

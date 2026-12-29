@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -32,6 +32,29 @@ import {
   stderrTail,
   withStreamInfoFallback,
 } from "./exec.js";
+
+it.skipIf(process.platform !== "linux")("runs every thread of a low-priority FFmpeg behind everything else", async () => {
+  const before = spawnObserver.spawned;
+  const stop = new AbortController();
+  let pid: number | undefined;
+  spawnObserver.spawned = child => { pid = child.pid; };
+  const run = runFfmpeg(["-f", "lavfi", "-i", "testsrc2=s=640x360:r=30", "-c:v", "libx264", "-threads", "4", "-f", "null", "-"],
+    { lowPriority: true, signal: stop.signal });
+  const over = expect(run).rejects.toThrow();
+  try {
+    // The 19th field is the nice value. The name, in brackets, can hold spaces.
+    const nice = async (task: string) => Number((await readFile(`/proc/${pid}/task/${task}/stat`, "utf8")).replace(/^.*\) /s, "").split(" ")[16]);
+    await vi.waitFor(async () => {
+      const tasks = await readdir(`/proc/${pid}/task`);
+      expect(tasks.length).toBeGreaterThan(4);
+      expect(new Set(await Promise.all(tasks.map(nice)))).toEqual(new Set([19]));
+    }, { timeout: 20_000 });
+  } finally {
+    stop.abort();
+    spawnObserver.spawned = before;
+    await over;
+  }
+});
 
 it.skipIf(process.platform !== "darwin")("prefers each Mac helper executable to PATH for the packaged engine", async () => {
   const home = await mkdtemp(join(tmpdir(), "scarlet-media-lookup-"));

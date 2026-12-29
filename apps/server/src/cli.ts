@@ -59,6 +59,7 @@ const HELP = `scarlet-engine <command> [options]
 Environment: SCARLET_PORT, SCARLET_DATA, SCARLET_SKILLS_SEED,
              SCARLET_HEADLESS=1, SCARLET_IMPORT_DIR, SCARLET_EXPORT_DIR,
              SCARLET_BACKGROUND_PREP=0 (same as --no-background-prep),
+             SCARLET_SOFTWARE_PROXIES=1 (make source proxies without a GPU encoder too),
              SCARLET_HOST (bind address, default 127.0.0.1),
              OPENAI_API_KEY, ELEVENLABS_API_KEY, ELEVENLABS_TRANSCRIPTION_MODEL (transcription),
              FFMPEG_PATH / FFPROBE_PATH,
@@ -115,6 +116,7 @@ async function runServe(argv: string[]) {
   const solo = args.solo === true;
   const headless = args.headless === true || process.env.SCARLET_HEADLESS === "1";
   let backgroundPrep = true;
+  const softwareProxies = ["1", "true"].includes(process.env.SCARLET_SOFTWARE_PROXIES?.trim().toLowerCase() ?? "");
   let importDir: string | undefined;
   let exportDir: import("./headless.js").HeadlessOptions["exportDir"];
   try {
@@ -188,6 +190,7 @@ async function runServe(argv: string[]) {
     desktopPid: solo ? process.ppid : undefined,
     headless: headless ? { importDir, exportDir } : undefined,
     prepareSourceProxies: backgroundPrep,
+    softwareSourceProxies: backgroundPrep && softwareProxies,
     readPicturesAhead: backgroundPrep,
     scanDialogueAhead: backgroundPrep,
     backgroundCheckpoints: backgroundPrep,
