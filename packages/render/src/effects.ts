@@ -7,7 +7,7 @@ import { roundedCornersFilter } from "./alpha.js";
 import { escapeFilterPath } from "./filterPath.js";
 export { escapeFilterPath } from "./filterPath.js";
 import { fileInDirectory, missingInDirectory } from "./assetPath.js";
-import type { Effect } from "@scarlet/timeline";
+import { parseColor, type Effect } from "@scarlet/timeline";
 import { fnum } from "./exec.js";
 import { colorBalanceFilter } from "./colorBalance.js";
 import { gradeFilter, type GradeClock } from "./grade.js";
@@ -111,8 +111,8 @@ export function hasColorBalance(effects: readonly Effect[] | undefined): boolean
       (type === "whiteBalance" || type === "color") && [params?.warmth, params?.temperature, params?.tint].some(v => num(v, 0) !== 0)));
 }
 
-/** Picture effects measured in the pixels of the picture they are given: a blur's reach, a block's size, a grain's dot. */
-const PIXEL_SIZED = new Set(["blur", "spotBlur", "pixelate", "sharpen", "grain", "videoDenoise"]);
+/** Picture effects measured in the pixels of the picture they are given: a blur's reach, a block's size, a grain's dot, a shake's. */
+const PIXEL_SIZED = new Set(["blur", "spotBlur", "pixelate", "sharpen", "grain", "videoDenoise", "stabilize"]);
 
 /**
  * Whether any enabled effect works in pixels. Effects are drawn on the source picture before it is fitted to the
@@ -146,9 +146,9 @@ export function hasSdrGrade(effects: readonly Effect[] | undefined): boolean {
 
 /**
  * Whether any enabled video effect can change a layer's alpha over time.
- * Audio and disabled effects never enter the video graph, and every registered video effect
- * preserves opacity when the source carries no alpha channel (running before any alpha plane is
- * added). When the input already has an alpha plane (such as a `ColorClip`), `grain` adds
+ * Audio and disabled effects never enter the video graph. A chroma key makes its own see-through,
+ * which follows the picture; every other registered video effect preserves opacity when the source
+ * carries no alpha channel (running before any alpha plane is added). When the input already has an alpha plane (such as a `ColorClip`), `grain` adds
  * temporal noise to all planes including alpha.
  */
 export function hasAlphaVaryingEffect(effects: readonly Effect[] | undefined, inputHasAlpha: boolean): boolean {
@@ -156,7 +156,7 @@ export function hasAlphaVaryingEffect(effects: readonly Effect[] | undefined, in
     if (e.enabled === false) continue;
     const reg = registry.get(e.type);
     if (!reg || reg.kind !== "video") continue;
-    if (inputHasAlpha && e.type === "grain") return true;
+    if (e.type === "chromaKey" || inputHasAlpha && e.type === "grain") return true;
   }
   return false;
 }
@@ -221,11 +221,18 @@ export function audioEffectReach(effects: readonly Effect[] | undefined): { memo
  * Filters for a clip's effects of the given kind, in order. Effects registered
  * for the other kind are silently skipped (a clip lists both audio and video
  * effects); unknown types warn once.
+ *
+ * Stabilisation and a chroma key read the picture as shot, wherever they are in the list. A steadied picture keeps a
+ * vignette or a blurred region still, and grading a clip never changes what is keyed out. Many filters (`eq` among
+ * them) drop alpha, so the key's matte is drawn to one side, mirrored as the picture is, and put on the picture after
+ * the other effects.
  */
 export function effectFilters(effects: Effect[] | undefined, kind: EffectKind, ctx: EffectContext): string[] {
   let localN = 0;
   const scopedCtx: EffectContext = ctx.nextLabel ? ctx : { ...ctx, nextLabel: (prefix) => `${prefix}${localN++}` };
-  const out: string[] = [];
+  const out: string[] = [], shake: string[] = [], flips: string[] = [];
+  let key: string[] | undefined;
+  const reordered = kind === "video" && !!effects?.some(e => (e.type === "chromaKey" || e.type === "stabilize") && e.enabled !== false);
   for (const e of effects ?? []) {
     if (e.enabled === false) continue;
     const reg = registry.get(e.type);
@@ -236,11 +243,26 @@ export function effectFilters(effects: Effect[] | undefined, kind: EffectKind, c
     if (reg.kind !== kind) continue;
     // Only the first video filter can assume the original source format. A previous effect
     // may already have switched to RGB, even when the recording itself is YUV.
-    const f = reg.build(e.params ?? {}, out.length && scopedCtx.sourceYuv ? { ...scopedCtx, sourceYuv: false } : scopedCtx);
+    const f = reg.build(e.params ?? {}, (out.length || reordered) && scopedCtx.sourceYuv ? { ...scopedCtx, sourceYuv: false } : scopedCtx);
     if (!f) continue;
-    out.push(...(Array.isArray(f) ? f : [f]));
+    const filters = Array.isArray(f) ? f : [f];
+    if (e.type === "chromaKey") {
+      if (key) scopedCtx.warn("a second chromaKey on one clip ignored");
+      else key = filters;
+      continue;
+    }
+    if (e.type === "flip") flips.push(...filters);
+    (e.type === "stabilize" ? shake : out).push(...filters);
   }
-  return out;
+  if (!key) return [...shake, ...out];
+  const tag = scopedCtx.nextLabel!("ck");
+  const [matte, ...despill] = key;
+  return [...shake, [
+    `split[${tag}a][${tag}b]`,
+    `[${tag}b]${["format=yuva444p", matte, "alphaextract", ...flips].join(",")}[${tag}m]`,
+    `[${tag}a]${[...despill, ...out, "format=yuva444p"].join(",")}[${tag}c]`,
+    `[${tag}c][${tag}m]alphamerge`,
+  ].join(";")];
 }
 
 interface NormalizedBox {
@@ -384,8 +406,53 @@ export function blurredParts(effects: readonly Effect[], width: number, height: 
 // Video
 // ---------------------------------------------------------------------------
 
+/**
+ * Where BT.709, the video's colours, holds a colour in its two colour planes, as `chromakey` takes it with `yuv=1`
+ * (0x00UUVV). FFmpeg reads a key given in RGB by Rec. 601, which is a few hundredths of `similarity` off.
+ */
+function keyColour(r: number, g: number, b: number): string {
+  const plane = (kr: number, kg: number, kb: number) => Math.round(128 + kr * r + kg * g + kb * b).toString(16).padStart(2, "0").toUpperCase();
+  return `0x00${plane(-0.1006, -0.3386, 0.4392)}${plane(0.4392, -0.3989, -0.0403)}`;
+}
+
+/**
+ * chromaKey { color (#RRGGBB, the screen; default #00B140), similarity (0.01..1, default 0.12: how far from it is still
+ * screen), blend (0..1, default 0.06: how soft the edge is), spill (0..1, default 1: how much of the screen's green or
+ * blue is taken off what is left) }
+ * Returns the filter that draws the matte, then those for the picture (`effectFilters`).
+ */
+registerStaticVideo("chromaKey", (p, ctx) => {
+  const colour = typeof p.color === "string" ? p.color : "#00B140";
+  const hex = /^0x([0-9A-F]{6})$/.exec(parseColor(colour)?.color ?? "")?.[1];
+  if (!hex) {
+    ctx.warn(`chromaKey effect with a colour it can't read (${JSON.stringify(colour)}) ignored: give #RRGGBB`);
+    return undefined;
+  }
+  const n = parseInt(hex, 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+  const similarity = clamp(pick(p, ["similarity"], 0.12), 0.01, 1);
+  const blend = clamp(pick(p, ["blend"], 0.06), 0, 1);
+  const spill = clamp(pick(p, ["spill"], 1), 0, 1);
+  const key = `chromakey=color=${keyColour(r, g, b)}:similarity=${fnum(similarity)}:blend=${fnum(blend)}:yuv=1`;
+  // `despill` knows green and blue screens. Its scales default to a green screen's whatever its type.
+  const despill = !spill ? undefined : g > r && g > b ? `despill=type=green:green=${fnum(-spill)}`
+    : b > r && b > g ? `despill=type=blue:green=0:blue=${fnum(-spill)}` : undefined;
+  return despill ? [key, despill] : [key];
+});
+
 /** blur { sigma | amount | radius } (pixels, default 5) */
 registerStaticVideo("blur", (p) => `gblur=sigma=${fnum(clamp(pick(p, ["sigma", "amount", "radius"], 5), 0.1, 1024))}`);
+
+/**
+ * stabilize { radius (16, 32, 48 or 64, default 16): how far a shake may move the picture and still be followed, in the
+ * source's pixels }
+ * One pass of FFmpeg's `deshake`, which every build has. It evens out the movement of the last pictures, so it starts
+ * over where a render does, and a single picture is left as it is. (vidstab's two passes need the whole take read first.)
+ */
+registerStaticVideo("stabilize", (p, ctx) => {
+  if (ctx.still) return undefined;
+  const radius = clamp(Math.round(pick(p, ["radius"], 16) / 16) * 16, 16, 64);
+  return `deshake=rx=${radius}:ry=${radius}`;
+});
 
 /**
  * spotBlur { left, top, right, bottom | x, y, width, height | box: [l,t,r,b], sigma (default 20), mode?: "blur"|"pixelate", blockSize?, cornerRadius? }
