@@ -600,6 +600,52 @@ it.each(["a source's frame", "the video's frame", "a piece of a source's video"]
   } finally { free(); make(); await Promise.all(busy); }
 });
 
+it.each(["waiting its turn", "being decoded", "being looked up", "of a source's preview piece"] as const)(
+  "answers 404, not an engine error, when the project goes to the trash with a frame %s", async stage => {
+    const { ctx } = workspace;
+    await settle(); // The first Mac memory reading opens the lane.
+    const lines: string[] = [];
+    ctx.log = line => lines.push(line);
+    ctx.paths.ensureProject(project.id);
+    writeFileSync(join(ctx.paths.media(project.id), "clip.mp4"), "stands for a recording");
+    ctx.repos.projects.putMedia(project.id, { id: "clip", name: "Clip", path: "clip.mp4", kind: "video", duration: 60, fps: 25, width: 160, height: 90, hasAudio: false, color: { read: 2 } }, "ready");
+    const trash = () => api("DELETE", `/projects/${project.id}`);
+    // A decoder that runs until the request's work is stopped, as FFmpeg does.
+    const running = vi.fn();
+    const untilStopped = (signal: AbortSignal) => new Promise<never>((_, reject) => {
+      running();
+      signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })), { once: true });
+    });
+    vi.spyOn(ctx.render, "extractFrame").mockImplementation((_file, _t, opts) => untilStopped(opts!.signal!));
+    vi.spyOn(ctx.render, "makeProxy").mockImplementation((_file, _out, opts) => untilStopped(opts!.signal!));
+    const frame = `/projects/${project.id}/media/clip/frame?t=1&w=160&priority=interactive`;
+    let free!: () => void;
+    const taken = new Promise<void>(resolve => { free = resolve; }), lane = pictureLane(ctx);
+    const busy = stage === "waiting its turn"
+      ? Array.from({ length: lane.slots + lane.reserved }, () => lane.run(() => taken, { priority: "monitor" })) : [];
+    try {
+      let answer: Response;
+      if (stage === "being looked up") {
+        // The project goes between finding the recording and starting on its picture.
+        const signalOf = ctx.projectSignal.bind(ctx);
+        vi.spyOn(ctx, "projectSignal").mockImplementationOnce(id => {
+          ctx.repos.projects.softDelete(id);
+          ctx.stopMedia(id, true);
+          return signalOf(id);
+        });
+        answer = await api("GET", "/media/clip/frame?t=1&w=160");
+      } else {
+        const asked = api("GET", stage === "of a source's preview piece" ? "/media/clip/preview/0" : frame);
+        await vi.waitFor(() => stage === "waiting its turn" ? expect(lane.queued).toBe(1) : expect(running).toHaveBeenCalled());
+        expect((await trash()).status).toBe(200);
+        answer = await asked;
+      }
+      expect([answer.status, await answer.json()]).toEqual([404, { error: { code: "not_found",
+        message: stage === "waiting its turn" || stage === "being decoded" ? `project ${project.id} not found` : "media clip not found" } }]);
+      expect(lines.filter(line => line.startsWith("[error]"))).toEqual([]);
+    } finally { free(); await Promise.all(busy); }
+  });
+
 it("shows a still's picture at any time in its clip, whatever its file is called", async () => {
   // A JPEG saved as .jfif is imported under that name: it is a still by what it holds, not by how it is spelled.
   const source = join(directory, "Chart.jfif");
