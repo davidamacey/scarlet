@@ -111,7 +111,7 @@ async function solidPng(color: string, width: number, height: number, signal?: A
  * link the copies by their full path, which every app opens without asking.
  */
 export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timeline, folder: string,
-  signal?: AbortSignal, includeProcessedAudio = false): Promise<HandoffResponse> {
+  signal?: AbortSignal, includeProcessedAudio = false, mixName?: string): Promise<HandoffResponse> {
   // The folder is on the computer that asked. A linked one can run another system, so its path goes by its own rules.
   const paths = posix.isAbsolute(folder) ? posix : win32;
   if (!paths.isAbsolute(folder)) throw badRequest("handoff_folder", "Choose where to save the folder.");
@@ -222,10 +222,10 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
 
   const fcpxml = fitExportName(base, ".fcpxml"), otio = fitExportName(base, ".otio"), premiere = fitExportName(base, " Premiere.xml"), edl = fitExportName(base, ".edl");
   files.unshift(
-    { path: fcpxml, text: toFcpxml(project, timeline, sources, { colorStills }) },
-    { path: premiere, text: toPremiereXml(project, timeline, sources, colorStills, freezes) },
-    { path: otio, text: JSON.stringify(toOtio(project, timeline, { sources }), null, 2) },
-    { path: edl, text: toEdl(project, timeline, sources, colorStills) },
+    { path: fcpxml, text: toFcpxml(project, timeline, sources, { colorStills, mixName }) },
+    { path: premiere, text: toPremiereXml(project, timeline, sources, colorStills, freezes, undefined, mixName) },
+    { path: otio, text: JSON.stringify(toOtio(project, timeline, { sources, mixName }), null, 2) },
+    { path: edl, text: toEdl(project, timeline, sources, colorStills, { mixName }) },
   );
   const captions = captionTracks(timeline);
   const captionFiles = handoffFileNames(captions.map(({ track }) =>
@@ -248,7 +248,7 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
     files.push({ path: processedPremiere, text: toPremiereXml(project, timeline, sources, colorStills, freezes, {
       url: fileUrl(mix.path), fileName: basename(mix.path), hasVideo: false, hasAudio: true,
       audioRate: project.settings.sampleRate, audioChannels: project.settings.audioChannels, duration: timelineDuration(timeline),
-    }) });
+    }, mixName) });
   }
   files.push({ path: "Read me.txt", text: handoffReadMe({
     processedPremiere,

@@ -761,6 +761,17 @@ describe("overlapping clips on one track", () => {
     expect([...lanes].sort()).toEqual(["-1", "-2"]);
   });
 
+  it("titles FCPXML, Premiere XML and OTIO with the mix they are exported for, where one is named", () => {
+    const project = project30();
+    const tl = timelineFromKeepRanges(project.id, "cam", [{ start: 1, end: 3 }]);
+    const sources = new Map([["cam", source()]]);
+    const title = `${project.name} — 9:16`;
+    expect(toFcpxml(project, tl, sources, { mixName: "9:16" })).toContain(`<project name="${title}">`);
+    expect(toPremiereXml(project, tl, sources, new Map(), new Map(), undefined, "9:16")).toContain(`<name>${title}</name>`);
+    expect((toOtio(project, tl, { mixName: "9:16" }) as { name: string }).name).toBe(title);
+    expect(tl.name).toBe("Main");
+  });
+
   it("keeps absolute linked media paths intact when exporting OTIO with mediaRoot", () => {
     const project = project30();
     project.media[0] = { ...project.media[0]!, path: "/Volumes/Drive/Shoot/interview.mov", storage: "linked" };

@@ -468,6 +468,41 @@ it("exports an EDL of the version's cuts, naming footage whose file is gone and 
   expect(await api("GET", path("/versions/head/export.edl"), undefined, { [TASK_HEADER]: "tsk_none" })).toMatchObject({ status: 400, code: "invalid_task" });
 });
 
+it("titles and names a timeline file after the mix asked for, where mixes share a version", async () => {
+  const { cut } = twoVersions();
+  expect((await api("POST", path("/branches"), { name: "9:16", switch: false })).status).toBeLessThan(300);
+  const exported = (format: string, query = "") => api("GET", path(`/versions/${cut.version}/export.${format}${query}`));
+  const file = (stem: string, format: string) => `attachment; filename="${stem}-${cut.version}.${format}"`;
+  const mix = `?branch=${encodeURIComponent("9:16")}`;
+
+  const otio = await exported("otio", mix);
+  expect(otio.json.name).toBe("Weekly interview — 9:16");
+  expect(otio.headers.get("content-disposition")).toBe(file("Weekly_interview-9_16", "otio"));
+  const edl = await exported("edl", mix);
+  expect(edl.text.split("\n")[0]).toBe("TITLE: Weekly interview - 9:16");
+  expect(edl.headers.get("content-disposition")).toBe(file("Weekly_interview-9_16", "edl"));
+
+  workspace.ctx.paths.ensureProject(project.id);
+  writeFileSync(join(workspace.ctx.paths.media(project.id), "camera.mov"), "take");
+  const handoff = await api("POST", path(`/versions/${cut.version}/handoff${mix}`), { folder: join(directory, "out") });
+  const written = (name: string) => handoff.json.files.find((f: { path: string }) => f.path === name).text as string;
+  expect(written("out.fcpxml")).toContain('<project name="Weekly interview — 9:16">');
+  expect(written("out Premiere.xml")).toContain("<name>Weekly interview — 9:16</name>");
+  expect(JSON.parse(written("out.otio")).name).toBe("Weekly interview — 9:16");
+  expect(written("out.edl").split("\n")[0]).toBe("TITLE: Weekly interview - 9:16");
+
+  // The main mix is the version's own "Main", so it reads as it did with no mix named.
+  for (const query of ["", "?branch=main", "?branch="]) {
+    const plain = await exported("edl", query);
+    expect(plain.text.split("\n")[0]).toBe("TITLE: Weekly interview - Main");
+    expect(plain.headers.get("content-disposition")).toBe(file("Weekly_interview", "edl"));
+  }
+
+  expect(await exported("otio", "?branch=Teaser")).toMatchObject({ status: 404 });
+  expect(await exported("edl", "?branch=Teaser")).toMatchObject({ status: 404 });
+  expect(await api("POST", path(`/versions/${cut.version}/handoff?branch=Teaser`), { folder: directory })).toMatchObject({ status: 404 });
+});
+
 it("brings an OTIO edited elsewhere back as the editor's own change from the version it was exported from", async () => {
   const { first, cut } = twoVersions();
   // Trim the first shot of the older version to its first five seconds, as another editor would.

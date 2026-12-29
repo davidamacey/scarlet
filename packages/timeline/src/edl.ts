@@ -35,7 +35,9 @@ type Event = {
 const oneLine = (text: string) => text.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim();
 
 export function toEdl(project: Project, timeline: Timeline, sources: ReadonlyMap<string, HandoffSource> = new Map(),
-  colorStills: ReadonlyMap<string, HandoffSource> = new Map()): string {
+  colorStills: ReadonlyMap<string, HandoffSource> = new Map(),
+  /** The mix it is exported for, which titles it in place of the timeline's own name: mixes can share a version. */
+  opts: { mixName?: string } = {}): string {
   const rate = exactRate(project.settings.fps).rate, fps = rate.num / rate.den;
   const recordDrop = isDropFrameRate(rate);
   const frameOf = (seconds: number) => wholeFrame(seconds * fps);
@@ -122,7 +124,7 @@ export function toEdl(project: Project, timeline: Timeline, sources: ReadonlyMap
   events.sort((a, b) => a.from - b.from);
 
   const lines = [
-    `TITLE: ${oneLine(`${project.name} - ${timeline.name}`)}`,
+    `TITLE: ${oneLine(`${project.name} - ${opts.mixName ?? timeline.name}`)}`,
     `FCM: ${recordDrop ? "DROP FRAME" : "NON-DROP FRAME"}`,
     ...[...new Set(missing)].map(what => `* NOT IN THIS EDL: ${oneLine(what)}`),
   ];

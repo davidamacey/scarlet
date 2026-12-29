@@ -55,6 +55,12 @@ describe("toEdl", () => {
     ]);
   });
 
+  it("is titled with the mix it is exported for, where one is named", () => {
+    const timeline = edit([makeMediaClip("cam", 10, 12, 0)]);
+    expect(toEdl(project(), timeline, sources, new Map(), { mixName: "9:16" }).split("\n")[0]).toBe("TITLE: Interview - 9:16");
+    expect(timeline.name).toBe("Main");
+  });
+
   it("writes speed, reverse, a hold and a ramp as M2 lines, each over the footage it uses", () => {
     const text = toEdl(project(), edit([
       makeMediaClip("cam", 10, 14, 0, { speed: 2, volume: 0 }),
