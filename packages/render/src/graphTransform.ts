@@ -30,7 +30,7 @@ import type {
   TransformKeyframe,
 } from "@scarlet/timeline";
 import { repeatCoverageAlpha, roundedCornersFilter } from "./alpha.js";
-import { hasPixelSizedEffect } from "./effects.js";
+import { hasPixelSizedEffect, scalesWithPicture } from "./effects.js";
 import { even, fnum, hasFilter } from "./exec.js";
 import { segments } from "./grade.js";
 import { isMovingAsset, parseRate } from "./probe.js";
@@ -96,12 +96,14 @@ export function videoClockStart(
 
 /**
  * Smallest source picture that preserves the layer at this canvas size. Pixel-sized effects run before scaling,
- * so they need the original. A border or shadow is drawn after fitting the layer, in canvas pixels, and a
+ * so they need the original, unless `scaled`: a preview that draws a blur or blocks on the copy with their reach made
+ * as much smaller (`scalesWithPicture`, `EffectContext.pixelScale`). A border or shadow is drawn after fitting the layer, in canvas pixels, and a
  * colour adjustment or sound effect can use the same picture on a clip as on its track. A clip that moves or zooms
  * (keyframes) needs its closest pose's picture: the copy is the same picture at every pose, only smaller.
  */
-export function proxyHeightForClip(clip: MediaClip, asset: MediaAsset, width: number, height: number, trackEffects?: readonly Effect[]): number | undefined {
-  if (!asset.width || !asset.height || hasPixelSizedEffect(clip.effects) || hasPixelSizedEffect(trackEffects) ||
+export function proxyHeightForClip(clip: MediaClip, asset: MediaAsset, width: number, height: number, trackEffects?: readonly Effect[], scaled = false): number | undefined {
+  const needsSource = (effects: readonly Effect[] | undefined) => hasPixelSizedEffect(effects) && !(scaled && scalesWithPicture(effects));
+  if (!asset.width || !asset.height || needsSource(clip.effects) || needsSource(trackEffects) ||
       clip.reverse || clip.speedKeyframes?.length) return;
   if (clip.freezeFrame) {
     // A seek on the boundary of two pictures can pick a different one once the timestamp is rounded

@@ -302,7 +302,8 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   const pictureLead = !previousSound && track.kind === "video" && !track.hidden ? fadeOutLead(rest.videoFadeOut, p.clipDur) : 0;
   const pictureFadeLead = pictureLead ? fnum(pictureLead) : undefined;
   // A track's blur, grain or sharpening was drawn on a preview's small copy of the footage, several times too strong.
-  // Previews that may read a copy are set apart from the ones cached then; the footage itself is read for them now.
+  // Previews that may read a copy are set apart from the ones cached then; the footage itself is read for them now, or
+  // the copy with a blur's reach and a block's size made as much smaller (`scalesWithPicture`), which looks the same.
   const fullPicture = (format.allowProxy && track.kind === "video" && !track.hidden && hasPixelSizedEffect(track.effects)) || undefined;
   const colorBalance = (!format.previousColors && track.kind === "video" && !track.hidden && hasColorBalance(mergedEffects)) || undefined;
   // A blurred or pixelated region that ends past the picture's edge (`hasRevisedRegion`), on the clip or its track.

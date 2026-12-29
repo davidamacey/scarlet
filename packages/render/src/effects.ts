@@ -41,6 +41,12 @@ export interface EffectContext {
   tenBit?: boolean;
   /** The keyframes of the effect being built, by setting, timed in the clip's seconds (`setting`). */
   keyframes?: Effect["keyframes"];
+  /**
+   * Pixels of the picture the effects are drawn on for each pixel of the source, where a preview reads a smaller copy of
+   * it: a blur's reach and a block's size are measured in the source's pixels, so on the copy they are this much smaller
+   * (`scalesWithPicture`). Left out, the picture is the source itself.
+   */
+  pixelScale?: number;
   warn: (message: string) => void;
 }
 
@@ -124,6 +130,22 @@ const PIXEL_SIZED = new Set(["blur", "spotBlur", "pixelate", "sharpen", "grain",
 export function hasPixelSizedEffect(effects: readonly Effect[] | undefined): boolean {
   return (effects ?? []).some(e => e.enabled !== false && PIXEL_SIZED.has(e.type));
 }
+
+/**
+ * Pixel-sized effects a preview draws on a smaller copy of the source with their reach made as much smaller
+ * (`EffectContext.pixelScale`), as an editor plays effects at the size it shows them: a blur's sigma and a block's size.
+ * The rest can't be made smaller and look the same. Sharpening and grain work on single pixels, which a copy no longer
+ * has; denoising and stabilizing follow what the source's own pixels do.
+ */
+const SCALES_WITH_PICTURE = new Set(["blur", "spotBlur", "pixelate"]);
+
+/** Whether every enabled pixel-sized effect can be drawn on a smaller copy of the source (`SCALES_WITH_PICTURE`). */
+export function scalesWithPicture(effects: readonly Effect[] | undefined): boolean {
+  return (effects ?? []).every(e => e.enabled === false || !PIXEL_SIZED.has(e.type) || SCALES_WITH_PICTURE.has(e.type));
+}
+
+/** A length in the source's pixels, in those of the picture the effect is drawn on (`EffectContext.pixelScale`). */
+const sourcePixels = (length: number, ctx: EffectContext) => ctx.pixelScale === undefined ? length : length * ctx.pixelScale;
 
 /**
  * Picture effects that set colour and tone by the values they are given: the grades and a look's LUT. They are made
@@ -350,7 +372,7 @@ export function hasRevisedRegion(effects: readonly Effect[] | undefined): boolea
  * `scale2ref` reads it from a copy of the picture, and what then becomes of the copy (`nullsink`) is to FFmpeg 7 an output of its own.
  * It could wait for that one for ever, crash, or end after a few pictures as if all went well.
  */
-const inBlocks = (size: number) => "setsar=1," +
+const inBlocks = (size: number | string) => "setsar=1," +
   `scale=w='max(2,trunc(iw/${size}))':h=ih:flags=area,scale=w='round(iw*sar)':h=ih:flags=neighbor,setsar=1,` +
   `scale=w=iw:h='max(2,trunc(ih/${size}))':flags=area,scale=w=iw:h='round(ih/sar)':flags=neighbor,setsar=1`;
 
@@ -381,11 +403,11 @@ function buildRegionCensor(
     const block = Math.round(clamp(pick(p, ["blockSize", "size", "amount", "strength"], 16), 2, 128));
     return [
       `split[${tag}a][${tag}b]`,
-      `[${tag}b]crop=w='${bwCrop}':h='${bhCrop}':x='${bxCrop}':y='${byCrop}':exact=1${start},${inBlocks(block)}${round}[${tag}c]`,
+      `[${tag}b]crop=w='${bwCrop}':h='${bhCrop}':x='${bxCrop}':y='${byCrop}':exact=1${start},${inBlocks(fnum(sourcePixels(block, ctx)))}${round}[${tag}c]`,
       `[${tag}a][${tag}c]overlay=x='${ox}':y='${oy}'${layout}`,
     ].join(";");
   }
-  const sigma = clamp(pick(p, ["sigma", "strength", "amount"], 20), 0.5, 256);
+  const sigma = sourcePixels(clamp(pick(p, ["sigma", "strength", "amount"], 20), 0.5, 256), ctx);
   return [
     `split[${tag}a][${tag}b]`,
     `[${tag}b]crop=w='${bwCrop}':h='${bhCrop}':x='${bxCrop}':y='${byCrop}':exact=1${start},gblur=sigma=${fnum(sigma)}:steps=2${round}[${tag}c]`,
@@ -462,7 +484,7 @@ registerStaticVideo("chromaKey", (p, ctx) => {
 });
 
 /** blur { sigma | amount | radius } (pixels, default 5) */
-registerStaticVideo("blur", (p) => `gblur=sigma=${fnum(clamp(pick(p, ["sigma", "amount", "radius"], 5), 0.1, 1024))}`);
+registerStaticVideo("blur", (p, ctx) => `gblur=sigma=${fnum(sourcePixels(clamp(pick(p, ["sigma", "amount", "radius"], 5), 0.1, 1024), ctx))}`);
 
 /**
  * stabilize { radius (16, 32, 48 or 64, default 16): how far a shake may move the picture and still be followed, in the
@@ -497,7 +519,7 @@ registerStaticVideo("spotBlur", (p, ctx) => {
 registerStaticVideo("pixelate", (p, ctx) => {
   const box = parseRegionBox(p);
   if (box) return buildRegionCensor(box, "pixelate", p, ctx);
-  return inBlocks(Math.round(clamp(pick(p, ["blockSize", "size", "amount", "strength"], 16), 2, 128)));
+  return inBlocks(fnum(sourcePixels(Math.round(clamp(pick(p, ["blockSize", "size", "amount", "strength"], 16), 2, 128)), ctx)));
 });
 
 /** flip { horizontal?: boolean, vertical?: boolean } — mirrors horizontally by default when neither axis is named. */
