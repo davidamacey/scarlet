@@ -19,6 +19,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
+  asHeard,
   mediaSourceWindow,
   pictureOrder,
   parseColor,
@@ -68,6 +69,7 @@ import {
   clipPlacement,
   endsAtCut,
   fadeOutLead,
+  opacityFilters,
   ffColor,
   fillsFrames,
   holdsFrame,
@@ -314,6 +316,8 @@ async function writeFilterGraph(
   project: Project, timeline: Timeline, range: TimeRange, opts: GraphOptions,
   tmp: string, cleanup: () => Promise<void>,
 ): Promise<FilterGraph> {
+  // A track's solo, level and pan, as its tracks' mutes, its clips' volume and a pan effect.
+  timeline = asHeard(timeline);
   const settings = project.settings;
   const hdrOutput = opts.outputHdr;
   const overlayFormat = hdrOutput ? ":format=yuv420p10" : "";
@@ -847,9 +851,7 @@ async function writeFilterGraph(
       if (lead) chain.push(`setpts=PTS+round(${fnum(lead)}/TB)`, fade, `setpts=PTS-round(${fnum(lead)}/TB)`);
       else chain.push(fade);
     }
-    if (clip.opacity < 1) chain.push(tenBit
-      ? `lut=a='val*${fnum(clip.opacity)}'`
-      : `format=rgba,colorchannelmixer=aa=${fnum(clip.opacity)},format=yuva420p`);
+    chain.push(...opacityFilters(clip, { tenBit }));
     if (hdrOutput) chain.push(...convertTransfer(sourceHdr ?? "sdr", hdrOutput, true));
     // Overlay shows a layer's last picture for one project frame, however long its source showed it, and of two
     // pictures that land on one frame it shows the first. Filled, the layer has one picture on every frame: each
@@ -958,7 +960,9 @@ async function writeFilterGraph(
     // A colour clip has no keyframes. Fit and mask it once, leaving any motion at its join
     // on the output clock. Shadows and time-varying track effects still need every frame.
     const effects = trackEffects?.length ? effectFilters(trackEffects, "video", effectCtx) : [];
-    const color = ffColor(clip.color, clip.opacity), convert = !hdrOutput && !neutral(color);
+    // Moving opacity is laid on every frame, timed from the clip's start, so the colour itself is opaque.
+    const fading = clip.opacityKeyframes?.some(key => key.opacity !== clip.opacityKeyframes![0]!.opacity) ?? false;
+    const color = ffColor(clip.color, fading ? 1 : clip.opacity * (clip.opacityKeyframes?.[0]?.opacity ?? 1)), convert = !hdrOutput && !neutral(color);
     const once = !opts.singleFrame && p.vis * fps > 1 && (!identity || tf.mask || effects.length || convert) &&
       !tf.base.shadow && staticOnStill(trackEffects ?? []);
     // The overlay's window takes off what the extra frame is past the cut.
@@ -973,6 +977,7 @@ async function writeFilterGraph(
       ...(hdrOutput ? convertTransfer("sdr", hdrOutput, true) : []),
     ];
     if (once) chain.push(...repeatColor(length));
+    if (fading) chain.push(...opacityFilters(clip, { tenBit: false, clipTime: p.local0 }));
     if (p.pos > 0) chain.push(`setpts=PTS+round(${fnum(p.pos)}/TB)`);
     // A colour can be the picture a transition leaves: it fades, dips or moves on the output clock as footage does.
     const moves = motionsOf(clip.id);

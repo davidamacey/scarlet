@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import path from "node:path";
-import { clipEnd, isBlankCaption, mediaSourceWindow, pictureOrder, previewPixelHeight, sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
+import { asHeard, clipEnd, isBlankCaption, mediaSourceWindow, pictureOrder, previewPixelHeight, sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
 import type { Clip, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track, TransitionPlan } from "@scarlet/timeline";
 import { audioEffectDelay, effectKind, hasColorBalance, hasPixelSizedEffect, hasRevisedRegion, hasRevisedSound, lutName } from "./effects.js";
 import { captionCues } from "./captionCues.js";
@@ -246,7 +246,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   const atCut = standing && endsAtCut(clip, tracks, settings.fps);
   const short = standing && (placements.some(at => stopsShort(at, settings.fps, atCut, clip.kind === "color")) || (format.assembled && atCut && offGrid((p.pos + p.vis) * settings.fps)));
   if (track.kind !== "audio" && !holdsFrame(p, settings.fps, (still || freeze) && !atCut) && !heard) return undefined;
-  const { id: _id, label: _label, shot: _shot, timelineIn, ...rest } = clip;
+  const { id: _id, label: _label, shot: _shot, link: _link, timelineIn, ...rest } = clip;
   // The colour of a border or a shadow filled the picture around a full-size clip that got smaller. Only the sections with
   // such a clip are set apart from the ones cached then.
   const size = outputSize(settings, format.quality, format.height, format.height);
@@ -416,6 +416,8 @@ export function segmentKey(
   media = new Map(project.media.map(asset => [asset.id, asset])),
   legacyTransitions = false,
 ): string {
+  // As the graph hears it: a track's solo, level and pan are its tracks' mutes, its clips' volume and a pan effect.
+  timeline = asHeard(timeline);
   // As the graph draws it: transitions add layers around their joins and move the clips either side.
   const transitions = planTransitions(timeline, media, project.settings.fps);
   const format = typeof quality === "string" ? { quality } : quality;

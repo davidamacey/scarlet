@@ -9,6 +9,7 @@
  */
 import { z } from "zod/v3";
 import { eased } from "./easing.js";
+import { seeThrough } from "./keyedValues.js";
 import { newId } from "./ids.js";
 import { ASPECT_PRESETS, makeMediaClip, makeTrack } from "./builders.js";
 import { applyOps, type TimelineOp } from "./ops.js";
@@ -348,7 +349,7 @@ export function readShot(timeline: Timeline, media: readonly MediaAsset[], opts:
   };
   const solid = (clip: MediaClip | ColorClip) => {
     // Behind the two halves of a split screen, each inside its own hard-edged mask, nothing shows.
-    if (clip.opacity < 1 || clip.mask && (clip.mask.feather || !windowOf(clip.mask)) || (clip.blendMode && clip.blendMode !== "normal")) return false;
+    if (seeThrough(clip) || clip.mask && (clip.mask.feather || !windowOf(clip.mask)) || (clip.blendMode && clip.blendMode !== "normal")) return false;
     const asset = clip.kind === "media" ? assets.get(clip.mediaId) : undefined;
     return clip.kind === "color" || !!asset && (asset.kind === "graphic" ? !!asset.graphic?.fullFrame || asset.hasAlpha === false : !asset.hasAlpha);
   };

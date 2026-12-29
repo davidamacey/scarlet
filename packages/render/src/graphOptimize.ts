@@ -3,7 +3,7 @@
  * reads, and direct-picture pass-through eligibility.
  */
 import fs from "node:fs/promises";
-import { Transform as TransformSchema, parseColor, sourceOffsetAt, timelineOffsetForSource } from "@scarlet/timeline";
+import { Transform as TransformSchema, parseColor, seeThrough, sourceOffsetAt, timelineOffsetForSource } from "@scarlet/timeline";
 import type { Clip, Effect, MediaAsset, MediaClip, SourceWindow, Timeline, TimeRange } from "@scarlet/timeline";
 import { effectKind, escapeFilterPath } from "./effects.js";
 import { fnum } from "./exec.js";
@@ -77,7 +77,7 @@ export async function adjacentPictureReads(
  * just to check coverage. Its picture may already be entirely available from a preview copy. */
 function coverScale(clip: Clip, p: Placement, trackEffects?: readonly Effect[]) {
   if (clip.kind !== "media" && clip.kind !== "color") return;
-  if (clip.opacity < 1 || clip.mask || (clip.blendMode && clip.blendMode !== "normal")) return;
+  if (seeThrough(clip) || clip.mask || (clip.blendMode && clip.blendMode !== "normal")) return;
   if (trackEffects?.some(effect => effect.enabled !== false && effectKind(effect.type) !== "audio")) return;
   if (clip.kind === "media") {
     if (clip.keyframes?.length || clip.reverse || clip.freezeFrame || clip.speedKeyframes?.length || clip.sphericalCamera) return;
@@ -381,7 +381,7 @@ export async function collectCanvasCovers(
 
 /** Check the layer before its transform. Each shortcut also checks the transform it supports. */
 export function opaqueOriginal(clip: MediaClip, asset: MediaAsset, trackEffects?: readonly Effect[]): boolean {
-  return asset.kind === "video" && asset.hasAlpha === false && clip.speed === 1 && clip.opacity === 1 &&
+  return asset.kind === "video" && asset.hasAlpha === false && clip.speed === 1 && !seeThrough(clip) &&
     (!clip.blendMode || clip.blendMode === "normal") && !clip.reverse && !clip.freezeFrame && !clip.speedKeyframes?.length &&
     !clip.keyframes?.length && !clip.sphericalCamera && !clip.videoFadeIn && !clip.videoFadeOut && !clip.mask &&
     !clip.effects.some(e => e.enabled !== false && effectKind(e.type) !== "audio") &&

@@ -130,6 +130,17 @@ export const VolumeKeyframe = z.object({
 });
 export type VolumeKeyframe = z.infer<typeof VolumeKeyframe>;
 
+/**
+ * A clip's opacity at `time` (seconds from the clip's start, as a transform keyframe's), multiplying its `opacity`.
+ * Before the first it is the first's, after the last the last's; between two it moves as the earlier's ease says.
+ */
+export const OpacityKeyframe = z.object({
+  time: z.number().finite(),
+  opacity: z.number().min(0).max(1),
+  ease: TransformKeyframe.shape.ease,
+});
+export type OpacityKeyframe = z.infer<typeof OpacityKeyframe>;
+
 export const Effect = z.object({
   type: z.string(), // e.g. "blur", "lut", "eq", "compressor", "denoise"
   params: z.record(z.unknown()).default({}),
@@ -190,6 +201,11 @@ const ClipBase = z.object({
   shot: z.object({ id: Id, layer: z.number().int().nonnegative(), fixed: z.literal(true).optional(), recording: z.literal(true).optional() }).optional(),
   /** Soft-disable without removing. */
   enabled: z.boolean().default(true),
+  /**
+   * Clips with the same link are one shot on several tracks, such as a picture and the sound recorded with it: a move,
+   * trim, slip, slide, split or removal of one does the same to the others (`links.ts`). updateClip changes one only.
+   */
+  link: Id.optional(),
 });
 
 export const MediaClip = ClipBase.extend({
@@ -211,6 +227,8 @@ export const MediaClip = ClipBase.extend({
   keyframes: z.array(TransformKeyframe).optional(),
   sphericalCamera: SphericalCamera.optional(),
   opacity: z.number().min(0).max(1).default(1),
+  /** The opacity moving over the clip, such as a picture fading halfway in. */
+  opacityKeyframes: z.array(OpacityKeyframe).optional(),
   /** Compositing blend mode against lower video layers. Omitted or "normal" uses standard alpha overlay. */
   blendMode: BlendMode.optional(),
   /** Linear gain multiplier for the clip's audio. 0 = mute. */
@@ -293,6 +311,8 @@ export const ColorClip = ClipBase.extend({
   transform: Transform.optional(),
   mask: ClipMask.optional(),
   opacity: z.number().min(0).max(1).default(1),
+  /** The opacity moving over the clip, as on a media clip. */
+  opacityKeyframes: z.array(OpacityKeyframe).optional(),
   /** Compositing blend mode against lower video layers. Omitted or "normal" uses standard alpha overlay. */
   blendMode: BlendMode.optional(),
 });
@@ -306,6 +326,9 @@ export type Clip = z.infer<typeof Clip>;
 // ---------------------------------------------------------------------------
 
 export const TrackKind = z.enum(["video", "audio", "caption"]);
+
+/** +24 dB as a linear gain, the most a volume keyframe raises a clip too. */
+export const TRACK_GAIN_MAX = 10 ** (24 / 20);
 export type TrackKind = z.infer<typeof TrackKind>;
 
 export const Track = z.object({
@@ -314,6 +337,14 @@ export const Track = z.object({
   name: z.string(),
   muted: z.boolean().default(false),
   hidden: z.boolean().default(false),
+  /** No edit changes the track's clips or effects, or removes it, until it is unlocked. Its mix can still change. */
+  locked: z.boolean().optional(),
+  /** While any track is soloed, only soloed tracks are heard. */
+  solo: z.boolean().optional(),
+  /** Linear gain on the track's sound, after its clips' levels and effects (1 = unchanged, 0 = silent; at most +24 dB). */
+  volume: z.number().min(0).max(TRACK_GAIN_MAX).optional(),
+  /** Stereo balance of the track's sound: -1 left, 0 centre, 1 right. */
+  pan: z.number().min(-1).max(1).optional(),
   /** Clip-level style defaults for caption tracks. */
   captionStyle: CaptionStyle.partial().optional(),
   /** Track-level effects applied to every clip on this track (e.g. shared color look, EQ, compressor, de-esser). */

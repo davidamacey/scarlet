@@ -5,6 +5,7 @@ import { clipEnd, pictureOrder, JOIN_SLACK, meets, sourceAt, timelineDuration } 
 import { intervalCandidates } from "./intervals.js";
 import { stableStringify } from "./ids.js";
 import { REBASE_EPS, roundedTime, sameFrame, sameTracks, sourceTimeMap, type TimeMap } from "./timeMap.js";
+import { asHeard } from "./trackMix.js";
 
 function indexTracks(tl: Timeline) {
   return tl.tracks.map(track => ({ track, candidates: intervalCandidates(pictureOrder(track.clips), c => c.timelineIn, clipEnd) }));
@@ -75,7 +76,8 @@ function indexedLayers(timeline: Timeline) {
       if (key !== undefined) return key;
       if (c.kind === "media") {
         // A transition changes the picture only around its join; `transitionAt` samples it there.
-        const { id, pictureLayer, timelineIn, sourceIn, sourceOut, label, audioFadeIn, audioFadeOut, videoFadeIn, videoFadeOut, transitionIn, splitEdit, ...rest } = c;
+        // A link says what edits move together, not what plays.
+        const { id, pictureLayer, timelineIn, sourceIn, sourceOut, label, link, audioFadeIn, audioFadeOut, videoFadeIn, videoFadeOut, transitionIn, splitEdit, ...rest } = c;
         // Splitting a clip shifts its local keyframe times while retaining the
         // same animation at each source frame.
         const onSource = <K extends { time: number }>(keys: K[]) => keys.map(k => ({
@@ -90,6 +92,7 @@ function indexedLayers(timeline: Timeline) {
           }),
           ...(rest.volumeKeyframes?.length && { volumeKeyframes: onSource(rest.volumeKeyframes) }),
           ...(rest.speedKeyframes?.length && { speedKeyframes: onSource(rest.speedKeyframes) }),
+          ...(rest.opacityKeyframes?.length && { opacityKeyframes: onSource(rest.opacityKeyframes) }),
           ...(trackEffects && { trackEffects }),
         });
       } else if (c.kind === "caption") {
@@ -100,7 +103,9 @@ function indexedLayers(timeline: Timeline) {
         })) : undefined;
         key = `${track.id}|c|${c.text}|${captionStyle}|${stableStringify({ style: c.style ?? {}, words })}`;
       } else {
-        key = `${track.id}|k|${c.color}|${stableStringify({ transform: c.transform, mask: c.mask, opacity: c.opacity, blendMode: c.blendMode, ...(trackEffects && { trackEffects }) })}`;
+        // A colour has no footage to time its keyframes by: they are where they play on the timeline.
+        const opacityKeyframes = c.opacityKeyframes?.map(k => ({ ...k, time: roundedTime(c.timelineIn + k.time) }));
+        key = `${track.id}|k|${c.color}|${stableStringify({ transform: c.transform, mask: c.mask, opacity: c.opacity, blendMode: c.blendMode, ...(opacityKeyframes && { opacityKeyframes }), ...(trackEffects && { trackEffects }) })}`;
       }
       keys.set(c, key);
       return key;
@@ -196,8 +201,9 @@ export function changedSpots(before: Timeline, after: Timeline, opts: { gap?: nu
   const identity: TimeMap = t => t;
   const toBefore = identicalTracks || opts.fixedClock ? identity : sourceTimeMap(after, before, fps);
   const toAfter = identicalTracks || opts.fixedClock ? identity : sourceTimeMap(before, after, fps);
-  const tracksBefore = indexedLayers(before);
-  const tracksAfter = indexedLayers(after);
+  // Solo, level and pan change what is heard as the renderer hears them (`asHeard`).
+  const tracksBefore = indexedLayers(asHeard(before));
+  const tracksAfter = indexedLayers(asHeard(after));
   const durA = timelineDuration(after);
   const durB = timelineDuration(before);
   // Both sides of a join: footage put back between them starts where the shot before it ends.

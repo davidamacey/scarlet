@@ -1,5 +1,5 @@
 /** One picture plan shared by the Metal and Direct3D renderers. No audio, file encoding or cache policy here. */
-import { mediaSourceWindow, parseColor, pictureOrder, planTransitions, snapToFrame, type BlendMode, type ClipMask, type ColorClip, type Effect, type MediaAsset, type MediaClip, type Project,
+import { mediaSourceWindow, opacityAt, parseColor, seeThrough, pictureOrder, planTransitions, snapToFrame, type BlendMode, type ClipMask, type ColorClip, type Effect, type MediaAsset, type MediaClip, type Project,
   type TimeRange, type Timeline, type TransformKeyframe, type TransitionMotion } from "@scarlet/timeline";
 import { resolveMediaFileAsync } from "./assetPath.js";
 import { hasVisibleCaptions } from "./captionCues.js";
@@ -404,7 +404,7 @@ export function gradedCameraCut(project: Project, timeline: Timeline, range: { s
     for (const clip of track.clips) {
       if (clip.enabled === false || !clipPlacement(clip, range, .5 / project.settings.sampleRate)) continue;
       if (clip.kind !== "media" || plan.motions.get(clip.id)?.length || clip.transform || clip.keyframes?.length ||
-          clip.mask || clip.opacity !== 1 || clip.videoFadeIn || clip.videoFadeOut || clip.reverse || clip.speedKeyframes?.length ||
+          clip.mask || seeThrough(clip) || clip.videoFadeIn || clip.videoFadeOut || clip.reverse || clip.speedKeyframes?.length ||
           (clip.blendMode && clip.blendMode !== "normal")) return false;
       const asset = assets.get(clip.mediaId);
       const effects = [...clip.effects, ...track.effects ?? []].filter(changesPicture);
@@ -488,6 +488,7 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
     const { r, g, b, alpha } = colorToRgba(clip.color, [-1, -1, -1]), opacity = alpha * clip.opacity;
     const tf = resolveTransform({ id: clip.id, transform: clip.transform, mask: clip.mask });
     if (opts.outputHdr || r < 0 || trackEffects?.some(changesPicture)) return "generated layer";
+    if (clip.opacityKeyframes?.length) return "opacity keyframes";
     if (clip.blendMode && clip.blendMode !== "normal" && !nativeBlend(clip)) return "blend mode";
     // Its own transparency is there before the border and the shadow are drawn, not after.
     if (opacity < 1 && (tf.base.borderWidth || tf.base.shadow)) return "alpha styling";
@@ -664,7 +665,7 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
         if (covered[i] || (shown && !given)) continue;
         const elapsed = given ? given.n / fps : Math.max(0, i - shift) / fps;
         const local = looped ? Math.max(0, start + i / fps - clip.timelineIn) : p.local0 + elapsed;
-        let opacity = clip.opacity;
+        let opacity = opacityAt(clip, local);
         if (given) opacity *= given.left;
         else {
           if (clip.videoFadeIn) opacity *= clamp(local / clip.videoFadeIn);

@@ -3,6 +3,7 @@
  * without interrupting the footage currently being watched.
  */
 import {
+  asHeard,
   changedSpots,
   clipEnd,
   firstIndexBy,
@@ -145,12 +146,14 @@ function sectionIndexAt(ranges: readonly TimeRange[], time: number): number {
 }
 
 function loudnessAffectsWindow(
-  oldTimeline: Timeline,
-  newTimeline: Timeline,
+  oldVersion: Timeline,
+  newVersion: Timeline,
   oldStart: number,
   oldEnd: number,
   delta: number,
 ): boolean {
+  // Measured as heard: a track's level, pan and solo change the program's loudness as a clip's volume does.
+  const oldTimeline = asHeard(oldVersion), newTimeline = asHeard(newVersion);
   // Master loudness integrates across the whole program soundtrack and duration.
   const masterLoud = (oldTimeline.audioEffects?.some(isLoudnessEffect) ?? false)
     || (newTimeline.audioEffects?.some(isLoudnessEffect) ?? false);

@@ -3,7 +3,7 @@
  * from: which clips are heard, how far before a section its sound is mixed from, and what that sound depends on.
  */
 import { hash } from "node:crypto";
-import { clipEnd, mediaSourceWindow, snapToFrame, stableStringify, timelineDuration } from "@scarlet/timeline";
+import { asHeard, clipEnd, mediaSourceWindow, snapToFrame, stableStringify, timelineDuration } from "@scarlet/timeline";
 import type { Clip, Effect, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track } from "@scarlet/timeline";
 import { lostAtRampEnd, openedOnGap } from "./audioSeek.js";
 import { NO_INDEX } from "./streamStart.js";
@@ -61,9 +61,13 @@ export function hasLoudnessEffects(timeline: Pick<Timeline, "audioEffects" | "tr
   return masterSoundEffects(timeline).some(isLoudnessEffect) || hasScopedLoudness(timeline, media);
 }
 
-/** Only what is heard: no captions, muted tracks, switched-off, held or silent clips, or files with no sound. */
+/**
+ * Only what is heard: no captions, muted tracks or those a solo leaves out, switched-off, held or silent clips, or files
+ * with no sound. A track's level and pan are its clips' volume and a pan effect (`asHeard`).
+ */
 export function audibleTimeline(timeline: Timeline, media: Map<string, MediaAsset>): Timeline {
-  return { ...timeline, tracks: timeline.tracks
+  const heard = asHeard(timeline);
+  return { ...heard, tracks: heard.tracks
     .filter(track => track.kind !== "caption" && !track.muted)
     .map(track => ({ ...track, clips: track.clips.filter(clip => isAudibleClip(clip, media)) })) };
 }

@@ -279,6 +279,19 @@ describe("planLiveEditTransition", () => {
     })).toEqual({ kind: "hold", reason: "global-loudness" });
   });
 
+  it("holds under master loudnorm when a track's level, pan or solo changes what is heard later", () => {
+    const oldTl = baseTimeline(60);
+    oldTl.audioEffects = [{ type: "loudnorm", params: { target: -14 }, enabled: true }];
+    oldTl.tracks.find(t => t.kind === "audio")!.clips.push(makeMediaClip("med_2", 0, 10, 40, { id: "music" }));
+    const audioId = oldTl.tracks.find(t => t.kind === "audio")!.id;
+    for (const patch of [{ volume: 0.5 }, { pan: -1 }, { solo: true }]) {
+      const changed = { ...applyOps(oldTl, [{ op: "updateTrack", trackId: audioId, patch }]), version: "v2" };
+      expect(planLiveEditTransition({
+        oldTimeline: oldTl, newTimeline: changed, settings: SETTINGS, playhead: 10, playbackRate: 1, mode: "stream",
+      })).toEqual({ kind: "hold", reason: "global-loudness" });
+    }
+  });
+
   it("holds when an active clip with clip-level loudnorm has its tail trimmed later", () => {
     const oldTl = baseTimeline(60);
     const clip = oldTl.tracks[0]!.clips[0]!;
