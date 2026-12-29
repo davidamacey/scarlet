@@ -5,16 +5,19 @@
 import { z } from "zod/v3";
 import { Seconds, Id, RenderColor } from "./schemaBase.js";
 import { duplicateClipId, WritableTimeline, Clip, Effect, Marker, Track, Timeline, CaptionStyle } from "./timelineSchema.js";
-import type { CaptionClip, CaptionWord } from "./timelineSchema.js";
+import type { CaptionClip, CaptionWord, ColorClip, MediaClip } from "./timelineSchema.js";
 import { captionTextFor, isBlankCaption } from "./captions.js";
 import { newId, sameJson } from "./ids.js";
 import { firstIndexBy } from "./intervals.js";
 import { clipEnd, descendingCuts, findClipLocation, pictureOrder, sourceAt } from "./time.js";
+import { applyEditOp } from "./trimOps.js";
+import { brokenLock, lockedTracks } from "./trackMix.js";
+import { applyLinked } from "./links.js";
 
 /** Two times this close are the same instant: far under a sample, far over floating-point error. */
-const MEET = 1e-9;
+export const MEET = 1e-9;
 /** A piece of a clip shorter than this is never wanted: a time this near a clip's edge means the edge. */
-const SLIVER = 0.001;
+export const SLIVER = 0.001;
 /**
  * How far a centered audio crossfade's overlap can drift from its stored fade durations and still be recognized as
  * that crossfade: well under a frame at any rate, matching `TOUCHING_SECONDS` in `joinCrossfade.ts` so sub-millisecond
@@ -120,10 +123,71 @@ export const SetTimelineOp = z.object({
   }),
 });
 
+/**
+ * Roll the cut between two clips that play one after the other on a track: the earlier one's end and the later one's
+ * start move `delta` seconds together (later when positive), so the cut changes place and nothing else moves. Each clip
+ * needs the footage to reach its new edge.
+ */
+export const RollEditOp = z.object({
+  op: z.literal("rollEdit"),
+  leftClipId: Id,
+  rightClipId: Id,
+  delta: z.number().finite(),
+});
+
+/** Slip a media clip: it plays footage `delta` source seconds later (earlier when negative), in the same place and length. */
+export const SlipClipOp = z.object({
+  op: z.literal("slipClip"),
+  clipId: Id,
+  delta: z.number().finite(),
+});
+
+/**
+ * Slide a clip `delta` seconds along its track with its footage as it is. The clip that plays into it ends that much
+ * later (or earlier) and the one it plays into starts that much later (or earlier), so nothing else moves. Without such
+ * a neighbour the clip moves into the gap on that side, which must be free.
+ */
+export const SlideClipOp = z.object({
+  op: z.literal("slideClip"),
+  clipId: Id,
+  delta: z.number().finite(),
+});
+
+/**
+ * Trim one edge of a clip and ripple: its `edge` moves `delta` seconds (later when positive) and everything after it
+ * closes up or makes room, on every track or the listed `trackIds` (which must include the clip's). A shorter clip takes
+ * that stretch out of the other tracks too, as rippleDelete does; a longer one opens a gap in them, as rippleInsertGap
+ * does. A head trim keeps the clip starting where it did.
+ */
+export const RippleTrimOp = z.object({
+  op: z.literal("rippleTrim"),
+  clipId: Id,
+  edge: z.enum(["head", "tail"]),
+  delta: z.number().finite(),
+  trackIds: z.array(Id).optional(),
+});
+
+/** Three-point insert: open a gap the clip's length at its `timelineIn` on every track (or `trackIds`) and lay it there. */
+export const InsertClipOp = z.object({
+  op: z.literal("insertClip"),
+  trackId: Id,
+  clip: Clip,
+  trackIds: z.array(Id).optional(),
+});
+
+/** Three-point overwrite: lay the clip on its track over whatever plays there, which is trimmed or split around it. */
+export const OverwriteClipOp = z.object({
+  op: z.literal("overwriteClip"),
+  trackId: Id,
+  clip: Clip,
+});
+
 /** The ops that put no clip at a time of its own, so a proposal takes them as they are stored. */
 const otherOps = [RemoveClipOp, UpdateClipOp, SplitClipOp, RippleDeleteOp, RippleInsertGapOp, AddTrackOp, RemoveTrackOp,
   UpdateTrackOp, AddMarkerOp, RemoveMarkerOp, UpdateMarkerOp, SetTimelineOp] as const;
-export const TimelineOp = z.discriminatedUnion("op", [AddClipOp, MoveClipOp, ...otherOps]);
+/** The trim family and three-point edits (`trimOps.ts`), stored as asked so a rebase carries them as one edit. */
+const editOps = [RollEditOp, SlipClipOp, SlideClipOp, RippleTrimOp, InsertClipOp, OverwriteClipOp] as const;
+export const TimelineOp = z.discriminatedUnion("op", [AddClipOp, MoveClipOp, ...otherOps, ...editOps]);
 export type TimelineOp = z.infer<typeof TimelineOp>;
 
 /**
@@ -200,7 +264,7 @@ const onWord = { atWord: AtWord.optional() };
 
 /** What an edit may be proposed as: the stored ops, and the steps Scarlet expands into them. */
 export const ProposedOp = z.discriminatedUnion("op", [AddClipOp.extend(onWord), MoveClipOp.extend(onWord), ...otherOps,
-  SplitJoinOp, DuckUnderSpeechOp, RestoreCutOp, AdjustCutOp]);
+  ...editOps, SplitJoinOp, DuckUnderSpeechOp, RestoreCutOp, AdjustCutOp]);
 export type ProposedOp = z.infer<typeof ProposedOp>;
 export const ProposeOp = ProposedOp;
 export type ProposeOp = ProposedOp;
@@ -215,7 +279,7 @@ export class OpError extends Error {
   }
 }
 
-function sortClips(track: Track) {
+export function sortClips(track: Track) {
   track.clips.sort((a, b) => a.timelineIn - b.timelineIn);
 }
 
@@ -263,7 +327,9 @@ export function applyOps(timeline: Timeline, ops: TimelineOp[]): Timeline {
 export function replayOnCopy(timeline: Timeline, ops: TimelineOp[], splitId = freshClipId): Timeline {
   let tl = structuredClone(timeline);
   if (ops.length > 1 && descendingCuts(ops)) {
+    const held = lockedTracks(tl);
     applyDescendingCuts(tl, ops, splitId);
+    if (held) keepLocks(held, tl, ops[0]!);
     return tl;
   }
   // Effect parameters can contain arbitrary nested data shared by multiple ops.
@@ -287,13 +353,13 @@ export function applyOpInPlace(draft: Timeline, op: TimelineOp, splitId?: () => 
 
 type Removal = Extract<TimelineOp, { op: "rippleDelete" }>;
 /** The id of the later piece of a clip, where the op that divides it doesn't name one. */
-type PieceId = (clip: Clip, op: TimelineOp) => string;
+export type PieceId = (clip: Clip, op: TimelineOp) => string;
 const freshClipId: PieceId = () => newId("clip");
 
 /** The two surviving pieces, still on the original clock. Meeting edges can
  * differ in the thirteenth decimal after several ripples. A caption stays up
  * past its last word to be read, and a piece of just that isn't kept. */
-function cutPieces(clip: Clip, op: Removal, splitId = freshClipId): [Clip?, Clip?] {
+export function cutPieces(clip: Clip, op: Removal, splitId = freshClipId): [Clip?, Clip?] {
   const { start, end } = op;
   const a = clip.timelineIn, b = clipEnd(clip);
   if (b <= start + MEET) return [clip];
@@ -372,7 +438,20 @@ function applyDescendingCuts(tl: Timeline, ops: Removal[], splitId = freshClipId
   }
 }
 
+/** A locked track's clips and effects stay as they are: an edit that would change them, or remove the track, fails. */
+function keepLocks(held: Map<string, unknown>, tl: Timeline, op: TimelineOp) {
+  const id = brokenLock(held, tl);
+  if (id !== undefined) throw new OpError(`track ${id} is locked: unlock it, or leave it out of the edit (trackIds)`, op);
+}
+
 function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId, batch?: ReturnType<typeof clipBatch>): Timeline {
+  const held = lockedTracks(tl);
+  const out = applyLinked(tl, op, splitId, step => applyStep(tl, step, splitId, batch));
+  if (held) keepLocks(held, out, op);
+  return out;
+}
+
+function applyStep(tl: Timeline, op: TimelineOp, splitId = freshClipId, batch?: ReturnType<typeof clipBatch>): Timeline {
   switch (op.op) {
     case "addClip": {
       const track = tl.tracks.find((t) => t.id === op.trackId);
@@ -409,11 +488,14 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId, batch
       // A null mask, keyframes, speed ramp, blend mode, reverse, or freeze frame takes it off.
       if (next.mask === null) delete next.mask;
       if (next.keyframes === null) delete next.keyframes;
+      if (next.opacityKeyframes === null) delete next.opacityKeyframes;
       if (next.speedKeyframes === null) delete next.speedKeyframes;
       if (next.blendMode === null) delete next.blendMode;
       if (next.reverse === null) delete next.reverse;
       if (next.freezeFrame === null) delete next.freezeFrame;
       if (next.shot === null) delete next.shot;
+      // A null link takes the clip out of its linked group.
+      if (next.link === null) delete next.link;
       const merged = Clip.parse(next);
       // Framed some other way than the saved shot has it, the recording isn't that shot any more.
       if (merged.shot?.recording && !("shot" in patch) && !sameJson(framedAs(found.track.clips[found.index]!), framedAs(merged))) delete merged.shot;
@@ -544,6 +626,13 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId, batch
       Object.assign(tl, withCaptionStyle(tl.captionStyle, op.patch));
       return tl;
     }
+    case "rollEdit":
+    case "slipClip":
+    case "slideClip":
+    case "rippleTrim":
+    case "insertClip":
+    case "overwriteClip":
+      return applyEditOp(tl, op, splitId, step => applyStep(tl, step, splitId));
   }
 }
 
@@ -581,7 +670,7 @@ export function straightenCrossfades(track: Pick<Track, "clips">, start: number,
   }
 }
 
-function clipFitsTrack(clip: Clip, track: Track): boolean {
+export function clipFitsTrack(clip: Clip, track: Track): boolean {
   if (track.kind === "caption") return clip.kind === "caption";
   if (clip.kind === "caption") return false;
   return true;
@@ -639,11 +728,7 @@ export function trimHead<T extends Clip>(clip: T, at: number): T {
   const delta = at - clip.timelineIn;
   if (delta <= 0) return clip;
   if (clip.kind === "media") {
-    const shiftedKeys = {
-      ...(clip.keyframes?.length && { keyframes: clip.keyframes.map(key => ({ ...key, time: key.time - delta })) }),
-      ...(clip.volumeKeyframes?.length && { volumeKeyframes: clip.volumeKeyframes.map(key => ({ ...key, time: key.time - delta })) }),
-      ...(clip.speedKeyframes?.length && { speedKeyframes: clip.speedKeyframes.map(key => ({ ...key, time: key.time - delta })) }),
-    };
+    const shiftedKeys = keysFromStart(clip, delta);
     if (clip.freezeFrame) {
       // Keep the frozen frame at `sourceIn`; shorten `sourceOut` by the trimmed duration.
       return withoutSplitAt({
@@ -664,7 +749,23 @@ export function trimHead<T extends Clip>(clip: T, at: number): T {
     }, "leads") as T;
   }
   if (clip.kind === "caption") return trimCaption(clip, at, clip.timelineOut) as T;
-  return { ...clip, timelineIn: at } as T;
+  return { ...clip, timelineIn: at, ...keysFromStart(clip, delta) } as T;
+}
+
+/**
+ * A clip's keyframes, timed from its start, as they are once its start moves `moved` seconds later (earlier when
+ * negative), so each stays on the moment of the clip it was on: transform, level, speed and opacity keyframes.
+ */
+export function keysFromStart(clip: MediaClip | ColorClip, moved: number): Partial<MediaClip> & Partial<ColorClip> {
+  const shift = <K extends { time: number }>(keys: K[]) => keys.map(key => ({ ...key, time: key.time - moved }));
+  return {
+    ...(clip.opacityKeyframes?.length && { opacityKeyframes: shift(clip.opacityKeyframes) }),
+    ...(clip.kind === "media" && {
+      ...(clip.keyframes?.length && { keyframes: shift(clip.keyframes) }),
+      ...(clip.volumeKeyframes?.length && { volumeKeyframes: shift(clip.volumeKeyframes) }),
+      ...(clip.speedKeyframes?.length && { speedKeyframes: shift(clip.speedKeyframes) }),
+    }),
+  };
 }
 
 /** Trim the end of a clip so it ends at timeline time `at`. */
@@ -689,7 +790,7 @@ export function trimTail<T extends Clip>(clip: T, at: number): T {
 }
 
 /** A sound trimmed at one end no longer meets its split edit there: the record of that end goes, the other stays. */
-function withoutSplitAt<T extends object>(clip: T, end: "leads" | "trails"): T {
+export function withoutSplitAt<T extends object>(clip: T, end: "leads" | "trails"): T {
   const split = (clip as { splitEdit?: { leads?: number; trails?: number } }).splitEdit;
   if (split?.[end] === undefined) return clip;
   const { [end]: _gone, ...rest } = split;

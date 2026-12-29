@@ -207,6 +207,30 @@ describe("rendering moving levels and a cleaned voice", () => {
     expect(rms(left.right, 0.1, 0.9)).toBeLessThan(-80);
   });
 
+  it("plays a track at its level and pan, and only the soloed tracks while any is", async () => {
+    const tone = path.join(dir, "track.wav");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:d=2", "-ac", "1", tone]);
+    const project = createProject("Track mix");
+    project.media.push({ id: "tone", kind: "audio", name: "track.wav", path: tone, duration: 2, hasAudio: true });
+    const one = emptyTimeline(project.id);
+    one.tracks[1]!.clips = [makeMediaClip("tone", 0, 2, 0)];
+    const level = rms((await renderedSides(project, one, 0, 1)).right, 0.1, 0.9);
+    // Half the level is 6 dB under it, on both sides.
+    const half = await renderedSides(project, { ...one, tracks: [one.tracks[0]!, { ...one.tracks[1]!, volume: 0.5 }] }, 0, 1);
+    expect(rms(half.left, 0.1, 0.9)).toBeCloseTo(level - 6.02, 1);
+    expect(rms(half.right, 0.1, 0.9)).toBeCloseTo(level - 6.02, 1);
+    // Panned halfway right, as the pan effect does: the left side 3 dB under the right.
+    const panned = await renderedSides(project, { ...one, tracks: [one.tracks[0]!, { ...one.tracks[1]!, pan: 0.5 }] }, 0, 1);
+    expect(rms(panned.right, 0.1, 0.9)).toBeCloseTo(level, 1);
+    expect(rms(panned.left, 0.1, 0.9)).toBeCloseTo(level - 3, 0);
+    // The same tone on a second track plays 6 dB louder; soloed, that track alone is heard.
+    const two = structuredClone(one);
+    two.tracks.push({ id: "a2", kind: "audio", name: "A2", muted: false, hidden: false, clips: [makeMediaClip("tone", 0, 2, 0, { volume: 0.25 })] });
+    expect(rms((await renderedSides(project, two, 0, 1)).right, 0.1, 0.9)).toBeCloseTo(level + 20 * Math.log10(1.25), 1);
+    two.tracks[2]!.solo = true;
+    expect(rms((await renderedSides(project, two, 0, 1)).right, 0.1, 0.9)).toBeCloseTo(level - 12.04, 1);
+  });
+
   it("limits a sound without holding it back: no gap where a clip or a section starts, and none of its end lost", async () => {
     const tone = path.join(dir, "limited.wav");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:d=4", "-ac", "1", tone]);

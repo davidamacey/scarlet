@@ -3,7 +3,8 @@ import { CaptionWord } from "./timelineSchema.js";
 import type { TimeRange } from "./schemaBase.js";
 import type { Clip, Marker, MediaClip, Timeline, Track } from "./timelineSchema.js";
 import { applyOp, applyOpInPlace, shiftClip, type TimelineOp } from "./ops.js";
-import { clipEnd, findClip, sourceAt, sourceToTimeline, subtractRanges } from "./time.js";
+import { slideNeighbours } from "./trimOps.js";
+import { clipEnd, findClip, findClipLocation, sourceAt, sourceToTimeline, subtractRanges } from "./time.js";
 import { indexBySource, intervalCandidates } from "./intervals.js";
 import { sameJson, stableStringify } from "./ids.js";
 import { makeTimeMap, REBASE_EPS, sameFrame, sameTracks, sourceTimeMap, type TimeMap } from "./timeMap.js";
@@ -113,21 +114,58 @@ export function rebaseOp(op: TimelineOp, map: TimeMap, onto: Timeline, index = 0
       return op;
     case "setTimeline":
       return op;
+    // A trim, slip or slide is by an amount, which the footage under the clips keeps (`footageClips`).
+    case "rollEdit":
+      needClip(op.leftClipId);
+      needClip(op.rightClipId);
+      return op;
+    case "slipClip":
+    case "rippleTrim":
+      needClip(op.clipId);
+      return op;
+    case "slideClip": {
+      needClip(op.clipId);
+      // A slide changes the clips either side: they must be the ones it was asked beside.
+      const beside = (tl: Timeline) => {
+        const found = findClipLocation(tl, op.clipId);
+        const { before, after } = found ? slideNeighbours(found.track, found.clip) : {};
+        return [before?.id, after?.id];
+      };
+      if (from && !sameJson(beside(from), beside(onto))) throw new RebaseConflict(`the clips beside clip ${op.clipId} changed since`, index);
+      return op;
+    }
+    case "insertClip": {
+      if (findClip(onto, op.clip.id)) throw new RebaseConflict(`clip ${op.clip.id} already exists`, index);
+      return { ...op, clip: shiftClip(op.clip, need(op.clip.timelineIn) - op.clip.timelineIn) };
+    }
+    case "overwriteClip":
+      if (findClip(onto, op.clip.id)) throw new RebaseConflict(`clip ${op.clip.id} already exists`, index);
+      return { ...op, clip: placeClip(op.clip) };
   }
 }
 
 const FOOTAGE_KEYS = ["mediaId", "sourceIn", "sourceOut", "speed"] as const;
 
-/** A trim, a speed change or another recording: an edit that sets the footage of a clip. */
-function isFootagePatch(op: TimelineOp): op is Extract<TimelineOp, { op: "updateClip" }> {
-  return op.op === "updateClip" && FOOTAGE_KEYS.some(key => op.patch[key] !== undefined);
+/**
+ * The clips whose footage an edit sets, by an amount or to a value written for the footage they held: a trim, a slip,
+ * a speed change or another recording.
+ */
+function footageClips(op: TimelineOp): string[] {
+  switch (op.op) {
+    case "updateClip": return FOOTAGE_KEYS.some(key => op.patch[key] !== undefined) ? [op.clipId] : [];
+    case "rollEdit": return [op.leftClipId, op.rightClipId];
+    case "slipClip":
+    case "slideClip":
+    case "rippleTrim": return [op.clipId];
+    default: return [];
+  }
 }
 
 /** An edit that can make the timeline play footage it didn't: a new clip or track, a trim, or a clip turned back on. */
 function addsFootage(op: TimelineOp): boolean {
-  if (op.op === "addClip") return op.clip.kind === "media";
+  if (op.op === "addClip" || op.op === "insertClip" || op.op === "overwriteClip") return op.clip.kind === "media";
   if (op.op === "addTrack") return op.track.clips.some(c => c.kind === "media");
-  return op.op === "updateClip" && (op.patch.enabled === true || isFootagePatch(op));
+  return (op.op === "updateClip" && op.patch.enabled === true) || footageClips(op).length > 0;
 }
 
 /** Pictures and sound are cut apart: a cut of the picture alone leaves the sound playing what it cut. */
@@ -260,7 +298,7 @@ export function replayOps(base: Timeline, ops: TimelineOp[], onto: Timeline, inc
   let orig = base;
   let cur = onto;
   // The last included footage patch, and the included ops replayed onto `base` too, kept only to check them.
-  const lastFootagePatch = onto === base ? -1 : ops.findLastIndex((op, i) => isFootagePatch(op) && include(i));
+  const lastFootagePatch = onto === base ? -1 : ops.findLastIndex((op, i) => footageClips(op).length > 0 && include(i));
   // The last included edit that can bring footage back, which footage cut since must not.
   const lastAddition = onto === base ? -1 : ops.findLastIndex((op, i) => addsFootage(op) && include(i));
   let selectedOnBase = lastFootagePatch >= 0 ? base : undefined;
@@ -292,7 +330,7 @@ export function replayOps(base: Timeline, ops: TimelineOp[], onto: Timeline, inc
       try {
         // A footage patch is written for the footage the clip held. The clip is compared as the edits that go in
         // left it on the version the change was made on and on the current one, since those edits can split or make it.
-        if (selectedOnBase && isFootagePatch(op)) assertFootageUnchanged(op.clipId, selectedOnBase, cur, fps, i);
+        if (selectedOnBase) for (const id of footageClips(op)) assertFootageUnchanged(id, selectedOnBase, cur, fps, i);
         [cur, translated] = replay(cur, op, i, true);
         // While every edit so far went in, the replay on `base` is the original sequence, and follows it below.
         if (selectedOnBase && selectedOnBase !== orig) selectedOnBase = replay(selectedOnBase, op, i)[0];

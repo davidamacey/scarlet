@@ -629,6 +629,9 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
         ...(clip.volumeKeyframes?.length && Math.abs(clipDeltaStart) > EPS && {
           volumeKeyframes: clip.volumeKeyframes.map(k => ({ ...k, time: k.time - clipDeltaStart })),
         }),
+        ...(clip.opacityKeyframes?.length && Math.abs(clipDeltaStart) > EPS && {
+          opacityKeyframes: clip.opacityKeyframes.map(k => ({ ...k, time: k.time - clipDeltaStart })),
+        }),
         ...(clip.speedKeyframes?.length && Math.abs(clipDeltaStart) > EPS && {
           speedKeyframes: clip.speedKeyframes.map(k => ({ ...k, time: k.time - clipDeltaStart })),
         }),
@@ -695,6 +698,7 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
             ...(only.transitionIn && { transitionIn: only.transitionIn }),
             ...(next.keyframes?.length && { keyframes: next.keyframes.map(k => ({ ...k, time: k.time + shiftNext })) }),
             ...(next.volumeKeyframes?.length && { volumeKeyframes: next.volumeKeyframes.map(k => ({ ...k, time: k.time + shiftNext })) }),
+            ...(next.opacityKeyframes?.length && { opacityKeyframes: next.opacityKeyframes.map(k => ({ ...k, time: k.time + shiftNext })) }),
           },
         },
       );
@@ -763,6 +767,7 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
           sourceIn: Math.max(0, nextAfterIn),
           ...(next.keyframes?.length && Math.abs(nextDelta) > EPS && { keyframes: next.keyframes.map(k => ({ ...k, time: k.time - nextDelta })) }),
           ...(next.volumeKeyframes?.length && Math.abs(nextDelta) > EPS && { volumeKeyframes: next.volumeKeyframes.map(k => ({ ...k, time: k.time - nextDelta })) }),
+          ...(next.opacityKeyframes?.length && Math.abs(nextDelta) > EPS && { opacityKeyframes: next.opacityKeyframes.map(k => ({ ...k, time: k.time - nextDelta })) }),
         },
       },
     );

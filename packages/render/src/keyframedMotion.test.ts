@@ -6,6 +6,7 @@ import { createProject, makeMediaClip, type Timeline } from "@scarlet/timeline";
 import { buildFilterGraph } from "./graph.js";
 import { FFMPEG_BASE_ARGS, resolveFfmpeg, runCapture } from "./exec.js";
 import { segmentKey } from "./segmentKey.js";
+import { probeMedia, probeToAssetFields } from "./probe.js";
 
 let dir: string;
 
@@ -241,5 +242,59 @@ describe("keyframed rotation, crop, animated masks, and custom easing (issue #80
     }));
 
     expect(new Set([base, rot, crop, mask, linearZoom, expoZoom]).size).toBe(6);
+  });
+});
+
+describe("opacity keyframes", () => {
+  /** Red over blue from 1 s to 3 s, fading in over its first second. */
+  const fadingIn = async (top: "red.png" | "red.mp4" | "card") => {
+    const project = createProject("OpacityTest", { width: 160, height: 160, fps: 10, aspect: "custom" });
+    project.media = [{ id: "b", kind: "image", name: "blue.png", path: "blue.png", width: 160, height: 160, hasAudio: false, hasAlpha: false }];
+    if (top === "red.png") project.media.push({ id: "r", kind: "image", name: "red.png", path: "red.png", width: 160, height: 160, hasAudio: false, hasAlpha: false });
+    if (top === "red.mp4") {
+      await runCapture(resolveFfmpeg(), [...FFMPEG_BASE_ARGS, "-y", "-f", "lavfi", "-i", "color=c=#ff0000:s=160x160:r=10:d=4",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", path.join(dir, "red.mp4")]);
+      project.media.push({ id: "r", kind: "video", name: "red.mp4", path: "red.mp4", ...probeToAssetFields(await probeMedia(path.join(dir, "red.mp4"))) });
+    }
+    const opacityKeyframes = [{ time: 0, opacity: 0, ease: "linear" as const }, { time: 1, opacity: 1, ease: "linear" as const }];
+    const clip = top === "card"
+      ? { id: "card", kind: "color" as const, timelineIn: 1, timelineOut: 3, color: "#ff0000", opacity: 1, enabled: true, opacityKeyframes }
+      : makeMediaClip("r", 0, 2, 1, { opacityKeyframes });
+    const timeline: Timeline = {
+      version: "v1", parent: null, projectId: project.id, name: "Main", background: "#000000", markers: [],
+      tracks: [
+        { id: "v0", kind: "video", name: "Bottom", muted: false, hidden: false, clips: [makeMediaClip("b", 0, 3, 0)] },
+        { id: "v1", kind: "video", name: "Top", muted: false, hidden: false, clips: [clip] },
+      ],
+    };
+    return { project, timeline };
+  };
+  const red = (rgb: Buffer, frame: number) => sampleRgb(rgb, 160, 160, frame, 80, 80)[0];
+
+  for (const top of ["red.png", "red.mp4", "card"] as const) {
+    it(`fades ${top} in from its own start, wherever the section begins`, async () => {
+      const { project, timeline } = await fadingIn(top);
+      const whole = await renderRgb(project, timeline, 1, 2.1);
+      expect(isBlue(sampleRgb(whole.rgb, 160, 160, 0, 80, 80))).toBe(true);
+      expect(red(whole.rgb, 5)).toBeGreaterThan(100);
+      expect(red(whole.rgb, 5)).toBeLessThan(155);
+      expect(isRed(sampleRgb(whole.rgb, 160, 160, 10, 80, 80))).toBe(true);
+      // A section that starts halfway through the fade picks it up there.
+      const later = await renderRgb(project, timeline, 1.5, 2.1);
+      expect(Math.abs(red(later.rgb, 0) - red(whole.rgb, 5))).toBeLessThan(8);
+      expect(red(later.rgb, 2)).toBeGreaterThan(red(later.rgb, 0) + 25);
+    });
+  }
+
+  it("give a different section key when they change", () => {
+    const project = createProject("OpacityKey", { width: 160, height: 160, fps: 10, aspect: "custom" });
+    project.media = [{ id: "r", kind: "image", name: "red.png", path: "red.png", width: 160, height: 160, hasAudio: false, hasAlpha: false }];
+    const timeline = (opacity: number): Timeline => ({
+      version: "v1", parent: null, projectId: project.id, name: "Main", background: "#000000", markers: [],
+      tracks: [{ id: "v0", kind: "video", name: "V", muted: false, hidden: false,
+        clips: [makeMediaClip("r", 0, 2, 0, { opacityKeyframes: [{ time: 1, opacity, ease: "linear" }] })] }],
+    });
+    const key = (opacity: number) => segmentKey(project, timeline(opacity), { start: 0, end: 2 }, { quality: "preview", height: 180 });
+    expect(key(0.5)).not.toBe(key(1));
   });
 });

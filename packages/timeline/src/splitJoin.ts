@@ -303,7 +303,7 @@ export function splitEditWords(split: MediaClip["splitEdit"], fps?: number): str
   return words;
 }
 
-const TIMING = new Set(["sourceIn", "sourceOut", "timelineIn", "keyframes", "speedKeyframes", "volumeKeyframes"]);
+const TIMING = new Set(["sourceIn", "sourceOut", "timelineIn", "keyframes", "speedKeyframes", "volumeKeyframes", "opacityKeyframes"]);
 const SPLIT_KEYS = new Set([...TIMING, "volume", "splitEdit"]);
 const sameTiming = (a: MediaClip, b: MediaClip) => Math.abs(a.timelineIn - b.timelineIn) < EPS && Math.abs(a.sourceIn - b.sourceIn) < EPS && Math.abs(a.sourceOut - b.sourceOut) < EPS;
 
@@ -371,6 +371,7 @@ export function putBackSplit(head: Timeline, before: Timeline, after: Timeline, 
       if (origin.speedKeyframes) clip.speedKeyframes = structuredClone(origin.speedKeyframes); else delete clip.speedKeyframes;
       if (origin.keyframes) clip.keyframes = structuredClone(origin.keyframes); else delete clip.keyframes;
       if (origin.volumeKeyframes) clip.volumeKeyframes = structuredClone(origin.volumeKeyframes); else delete clip.volumeKeyframes;
+      if (origin.opacityKeyframes) clip.opacityKeyframes = structuredClone(origin.opacityKeyframes); else delete clip.opacityKeyframes;
       if (origin.splitEdit?.leads !== undefined && !added.has(id)) record.leads = origin.splitEdit.leads; else delete record.leads;
     }
     if (back.out) {

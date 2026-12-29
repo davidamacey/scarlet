@@ -15,6 +15,7 @@ import {
 import type {
   Clip,
   ClipMask,
+  ColorClip,
   Effect,
   KeyframeEase,
   LayerShadow,
@@ -84,11 +85,11 @@ export function fadeOutLead(fadeOut: number, clipDur: number): number {
 /** Plain clips can run entirely in segment time after the input seek. Keeping
  * their old clip origin would introduce two unnecessary PTS rounding steps. */
 export function videoClockStart(
-  clip: Pick<MediaClip, "keyframes" | "videoFadeIn" | "videoFadeOut" | "effects">,
+  clip: Pick<MediaClip, "keyframes" | "videoFadeIn" | "videoFadeOut" | "effects"> & Partial<Pick<MediaClip, "opacityKeyframes">>,
   localStart: number,
   extraEffects?: readonly { enabled?: boolean }[],
 ): number {
-  return clip.keyframes?.length || clip.videoFadeIn || clip.videoFadeOut ||
+  return clip.keyframes?.length || clip.opacityKeyframes?.length || clip.videoFadeIn || clip.videoFadeOut ||
     clip.effects.some(effect => effect.enabled) || extraEffects?.some(effect => effect.enabled !== false)
     ? localStart : 0;
 }
@@ -395,6 +396,23 @@ interface KeyPoint {
   time: number;
   value: number;
   ease: KeyframeEase;
+}
+
+/**
+ * Filters that give a picture with an alpha plane the clip's opacity, `T` seconds after `clipTime` of the clip has
+ * played: none when it is fully opaque throughout. Moving opacity is worked out for every frame (`geq`), so a clip
+ * whose keyframes all hold one value takes it as a still opacity.
+ */
+export function opacityFilters(clip: Pick<MediaClip | ColorClip, "opacity" | "opacityKeyframes">, opts: { tenBit: boolean; clipTime?: number }): string[] {
+  const keys = [...clip.opacityKeyframes ?? []].sort((a, b) => a.time - b.time);
+  const moving = keys.some(key => key.opacity !== keys[0]!.opacity);
+  if (!moving) {
+    const still = clip.opacity * (keys[0]?.opacity ?? 1);
+    if (still >= 1) return [];
+    return [opts.tenBit ? `lut=a='val*${fnum(still)}'` : `format=rgba,colorchannelmixer=aa=${fnum(still)},format=yuva420p`];
+  }
+  const at = keyframeExpr(keys.map(key => ({ time: key.time, value: clip.opacity * key.opacity, ease: key.ease })), opts.clipTime ? `(T+${fnum(opts.clipTime)})` : "T");
+  return [...opts.tenBit ? [] : ["format=yuva420p"], `geq=lum='p(X,Y)':a='alpha(X,Y)*(${at})'`];
 }
 
 /**
