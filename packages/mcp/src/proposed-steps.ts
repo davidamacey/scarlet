@@ -9,6 +9,7 @@ import {
   type SplitJoinPlaced,
   type Timeline,
   type TimelineOp,
+  tracksPlayed,
   type TranscriptWord,
 } from "@scarlet/timeline";
 import { round3 } from "./analysis.js";
@@ -55,7 +56,7 @@ export function speechOnTimeline(getProject: StepSources["getProject"], read: (m
   return async (on, except) => {
     const { project } = await getProject();
     const transcripts = new Map<string, TranscriptWord[]>();
-    for (const id of new Set(on.tracks.flatMap(t => t.clips.flatMap(c => c.kind === "media" && !except.has(c.mediaId) ? [c.mediaId] : [])))) {
+    for (const id of new Set(tracksPlayed(on).flatMap(t => t.clips.flatMap(c => c.kind === "media" && !except.has(c.mediaId) ? [c.mediaId] : [])))) {
       if (!project.media.some(m => m.id === id && carriesAudio(m))) continue;
       const words = await read(id);
       if (words?.length) transcripts.set(id, words);

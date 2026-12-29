@@ -4,6 +4,7 @@ description: Make a first dialogue cut by trimming distracting pauses, fillers, 
 category: Story and pacing
 runs: dialogue-pass, tighten-pauses-here
 read-before: dialogue_scan, dialogue_apply_cuts
+on-request: spoken-cues
 ---
 
 # Dialogue pass

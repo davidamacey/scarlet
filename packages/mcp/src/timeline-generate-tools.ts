@@ -19,6 +19,7 @@ import {
   captionsFromWords,
   carriesAudio,
   clipEnd,
+  flattened,
   newId,
   timelineDuration,
   timelineFromKeepRanges,
@@ -648,7 +649,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       for (const id of mediaIds) {
         const last = Math.max(...clips.filter(c => c.mediaId === id).map(c => c.sourceOut));
         const words = await transcriptWords(id, true, last + 1, Math.max(0, waitUntil - Date.now()));
-        if (words) mappers.set(id, captionWordMapper(words, mediaId ? audibleMediaClips(head).filter(c => c.mediaId === id) : []));
+        if (words) mappers.set(id, captionWordMapper(words, mediaId ? audibleMediaClips(flattened(head)).filter(c => c.mediaId === id) : []));
       }
       if (!clips.length) {
         throw new Error(

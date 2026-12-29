@@ -4,7 +4,7 @@
  * No I/O here so everything is unit-testable.
  */
 import type { Clip, MediaAsset, MediaClip, Project, TimeRange, Timeline, Transcript, TranscriptWord } from "@scarlet/timeline";
-import { clipEnd, compoundsPlayed, CONVERTED_LOG_CURVES, formatTimecode, mergeRanges, rangesOverlap, sourceToTimeline, timelineDuration } from "@scarlet/timeline";
+import { clipEnd, compoundsPlayed, CONVERTED_LOG_CURVES, flattened, formatTimecode, mergeRanges, rangesOverlap, sourceToTimeline, timelineDuration } from "@scarlet/timeline";
 import { isVocalFiller, normalizeTranscriptToken } from "@scarlet/shared";
 
 // ---------------------------------------------------------------------------
@@ -165,10 +165,12 @@ export function audibleMediaClips(timeline: Timeline): MediaClip[] {
 /**
  * Use the audible edit by default. A named source also includes its enabled, muted placements, but not its picture beside
  * its own sound: one moved a few frames to match the lips gave every word of the captions twice (2026-12-16). A placement
- * with that sound under only part of it stays, and `captionWordMapper` leaves out what the sound says there.
+ * with that sound under only part of it stays, and `captionWordMapper` leaves out what the sound says there. A compound
+ * clip is read as it plays, so what is said inside one is heard where it sounds.
  */
 export function captionSourceClips(timeline: Timeline, available: (id: string) => boolean, mediaId?: string): MediaClip[] {
-  const heard = audibleMediaClips(timeline).filter(c => available(c.mediaId) && (!mediaId || c.mediaId === mediaId));
+  const played = flattened(timeline);
+  const heard = audibleMediaClips(played).filter(c => available(c.mediaId) && (!mediaId || c.mediaId === mediaId));
   if (!mediaId) return heard;
   const sounding = new Set(heard), spans = mergeRanges(heard.map(c => ({ start: c.timelineIn, end: clipEnd(c) })));
   const besideItsSound = (c: MediaClip) => {
@@ -176,7 +178,7 @@ export function captionSourceClips(timeline: Timeline, available: (id: string) =
     const together = spans.reduce((sum, s) => sum + Math.max(0, Math.min(end, s.end) - Math.max(c.timelineIn, s.start)), 0);
     return together > Math.max(length - BESIDE, length / 2);
   };
-  const muted = timeline.tracks.filter(t => t.kind !== "caption").flatMap(t => t.clips)
+  const muted = played.tracks.filter(t => t.kind !== "caption").flatMap(t => t.clips)
     .filter((c): c is MediaClip => c.kind === "media" && c.enabled && !c.freezeFrame && c.mediaId === mediaId && available(c.mediaId))
     .filter(c => !sounding.has(c) && !besideItsSound(c));
   return [...heard, ...muted].sort((a, b) => a.timelineIn - b.timelineIn);
