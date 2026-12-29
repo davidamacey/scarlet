@@ -5,8 +5,8 @@
  */
 import { effectKind, isAudibleClip } from "@scarlet/render";
 import {
-  clipRange, eased, firstIndex, intervalCandidates, pictureOrder, sourceAt, stableStringify, timelineDuration, transitionAt, volumeDbAt, clipEnd,
-  type Clip, type ColorClip, type Effect, type KeyframeEase, type MediaAsset, type MediaClip, type Timeline, type TimeRange, type Track,
+  clipRange, eased, firstIndex, intervalCandidates, opacityAt, pictureOrder, sourceAt, stableStringify, timelineDuration, transitionAt, volumeDbAt, clipEnd,
+  type AdjustmentClip, type Clip, type ColorClip, type Effect, type KeyframeEase, type MediaAsset, type MediaClip, type Timeline, type TimeRange, type Track,
 } from "@scarlet/timeline";
 
 export type LibraryMedia = ReadonlyMap<string, MediaAsset>;
@@ -89,6 +89,15 @@ function picture(clip: MediaClip | ColorClip, track: Track, near: (start: number
   };
 }
 
+/** It has no picture, but the ones under it play another way while it is on, so it is a layer in their order. */
+function adjustment(clip: AdjustmentClip): PlayedLayer {
+  return {
+    as: "picture", clip,
+    what: stableStringify({ of: "adjustment", effects: clip.effects.filter(e => e.enabled !== false) }),
+    at: time => ({ source: 0, values: [opacityAt(clip, time - clip.timelineIn)] }),
+  };
+}
+
 function sound(clip: MediaClip, track: Track): PlayedLayer {
   const { start, end } = clipRange(clip);
   return {
@@ -116,6 +125,7 @@ export function readLayers(timeline: Timeline, library: LibraryMedia = new Map()
   for (const { clips } of timeline.tracks) for (const clip of clips) {
     const { start, end } = clipRange(clip);
     edges.push(start, end);
+    if (clip.kind === "adjustment") for (const key of clip.opacityKeyframes ?? []) edges.push(start + key.time);
     if (clip.kind !== "media") continue;
     edges.push(start + clip.videoFadeIn, start + clip.audioFadeIn, end - clip.videoFadeOut, end - clip.audioFadeOut);
     if (clip.transitionIn) edges.push(start - clip.transitionIn.duration / 2, start + clip.transitionIn.duration / 2);
@@ -130,6 +140,7 @@ export function readLayers(timeline: Timeline, library: LibraryMedia = new Map()
       let layers = read.get(clip);
       if (!layers) {
         layers = clip.kind === "caption" ? (track.kind === "caption" && !track.hidden ? [caption(clip, track)] : [])
+          : clip.kind === "adjustment" ? (track.kind === "video" && !track.hidden ? [adjustment(clip)] : [])
           : [...track.kind === "video" && !track.hidden ? [picture(clip, track, near, library)] : [],
             ...!track.muted && track.kind !== "caption" && isAudibleClip(clip, library) ? [sound(clip, track)] : []];
         read.set(clip, layers);

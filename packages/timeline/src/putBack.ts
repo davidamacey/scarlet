@@ -1,8 +1,9 @@
 import { isBlankCaption } from "./captions.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { TimeRange } from "./schemaBase.js";
-import type { Clip, Effect, MediaClip, Timeline, Track } from "./timelineSchema.js";
+import type { AdjustmentClip, Clip, ColorClip, Effect, MediaClip, Timeline, Track } from "./timelineSchema.js";
 import { plays, SOUND_EFFECTS } from "./audible.js";
+import { closeUnder, openUnder } from "./adjustmentClips.js";
 import { detachedAudioClip } from "./builders.js";
 import { firstIndex, intervalCandidates } from "./intervals.js";
 import { crossfadeJoins, type JoinFade } from "./joinCrossfade.js";
@@ -142,7 +143,7 @@ export function putBackCut(head: Timeline, at: number, length: number, fps: numb
     track.clips = track.clips.flatMap(clip => {
       if (clip === dropped) return [];
       if (clip === left && joined) return [joined];
-      if (fills.has(clip) && clip.kind === "color") return [{ ...clip, timelineOut: clip.timelineOut + length }];
+      if (fills.has(clip) && isFill(clip)) return [clip.kind === "adjustment" ? openUnder(clip, at, length) : { ...clip, timelineOut: clip.timelineOut + length }];
       if (clip.timelineIn < at - near) return [clip];
       if (clip === right && sooner) return [sooner];
       const moved = shiftClip(clip, length);
@@ -905,11 +906,11 @@ export type CutLock =
   | { why: "recordings" | "speed" | "transition" | "footage" | "room" };
 
 /**
- * A plain colour laid across a join, such as the backdrop a screen section sits on: it plays no footage, so it runs on
+ * A plain colour laid across a join, such as the backdrop a screen section sits on, or an adjustment clip over it: it plays no footage, so it runs on
  * across the join and only its length follows the footage a cut puts back or takes out. Any other clip laid across a
  * join holds the join as it is.
  */
-const isFill = (clip: Clip) => clip.kind === "color";
+const isFill = (clip: Clip): clip is ColorClip | AdjustmentClip => clip.kind === "color" || clip.kind === "adjustment";
 
 const FADE_MEET = 1e-3;
 /** A piece of a clip shorter than this is never wanted (as in `ops.ts`): a clip this near a cut's edge ends on it. */
@@ -1517,6 +1518,12 @@ export function adjustCut(head: Timeline, at: number, length: number, deltaStart
     // the join itself (`inspectCutJoin`): it runs on, ending as much later or earlier as the footage after the join does.
     // Every other clip is before the join or after it.
     track.clips = track.clips.flatMap(clip => {
+      if (clip === fill && clip.kind === "adjustment") {
+        // What each edge takes out closes up under it, and what each gives back opens.
+        const after = deltaEnd > 0 ? closeUnder(clip, { start: at, end: cutEnd }) : openUnder(clip, at, -deltaEnd);
+        const next = after && (deltaStart < 0 ? closeUnder(after, { start: newJoin, end: at }) : openUnder(after, at, deltaStart));
+        return next ? [next] : [];
+      }
       if (clip === fill && clip.kind === "color") return [{ ...clip, timelineOut: clip.timelineOut + shift }];
       if ((clip === left && connectsStart) || (clip === right && connectsEnd)) return [];
       if (clip === left && nextLeft) return [nextLeft];

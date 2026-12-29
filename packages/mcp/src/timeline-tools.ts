@@ -192,6 +192,7 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
           trackId: track.id, trackKind: track.kind, clipId: clip.id, kind: clip.kind, ...(clip.label && { label: clip.label }), timelineIn: clip.timelineIn,
           ...(clip.kind === "media" ? { mediaId: clip.mediaId, sourceIn: clip.sourceIn, sourceOut: clip.sourceOut, sourceTime: round3(timelineToSource(clip, t)) } : {}),
           ...(clip.kind === "caption" ? { text: clip.text } : {}),
+          ...(clip.kind === "adjustment" ? { effects: clip.effects.filter(e => e.enabled !== false).map(e => e.type) } : {}),
         }));
         return { clips, ...(!clips.length && { note: "Nothing plays at that time (a gap)." }) };
       };

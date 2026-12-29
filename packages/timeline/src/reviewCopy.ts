@@ -2,7 +2,8 @@ import { isBlankCaption } from "./captions.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { TimeRange } from "./schemaBase.js";
 import type { Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
-import { shiftClip, straightenCrossfades, trimHead, trimTail } from "./ops.js";
+import { rejoined } from "./adjustmentClips.js";
+import { keysFromStart, shiftClip, straightenCrossfades, trimHead, trimTail } from "./ops.js";
 import { firstIndex, intervalCandidates } from "./intervals.js";
 import { clipDuration, clipEnd, mainFootage, sourceAt, sourceToTimeline, subtractRanges, timelineDuration } from "./time.js";
 import { sphericalCameraAt } from "./sphericalCamera.js";
@@ -426,7 +427,8 @@ function laidOver(tracks: ReviewTrack[], index: ReviewTrack, beside: Clip[], bas
       if (to - at <= EPS) return [];
       const part = { ...trimTail(trimHead(clip, at), to), id: `${clip.id}~back${Math.round(removed.start * 1000)}-${i}` };
       if (part.kind === "caption" && rest?.kind === "caption") return [{ ...part, style: rest.style }];
-      return [part.kind === "color" && rest?.kind === "color" ? { ...rest, id: part.id, timelineIn: at, timelineOut: to } : part];
+      if (part.kind !== "media" && rest && rest.kind !== "caption" && rest.kind === part.kind) return [{ ...rest, ...keysFromStart(rest, at - rest.timelineIn), id: part.id, timelineIn: at, timelineOut: to }];
+      return [part];
     });
   });
 }
@@ -442,6 +444,7 @@ function bridge(index: ReviewTrack, ending: Clip[], starting: Clip[]): boolean {
   if (before.kind === "caption" && after.kind === "caption" && (before.words || after.words)) {
     before.words = [...before.words ?? [], ...after.words ?? []];
   }
+  if (before.kind === "adjustment" && after.kind === "adjustment") Object.assign(before, rejoined(before, after));
   before.timelineOut = after.timelineOut;
   index.extended(before);
   index.removed.add(after);

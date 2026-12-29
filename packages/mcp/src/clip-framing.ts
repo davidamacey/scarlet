@@ -398,7 +398,7 @@ export function pictureAlone(timeline: Timeline, media: readonly MediaAsset[], a
   const tracks = timeline.tracks.map(track => {
     if (track.kind === "audio" || track.hidden) return track;
     const clips = track.clips.filter(clip => {
-      if (clip.enabled === false || clip.timelineIn > at || clipEnd(clip) <= at || clip.kind === "color") return true;
+      if (clip.enabled === false || clip.timelineIn > at || clipEnd(clip) <= at || clip.kind === "color" || clip.kind === "adjustment") return true;
       const asset = clip.kind === "media" ? assets.get(clip.mediaId) : undefined;
       if (clip.kind === "media" && isOpaqueAsset(asset)) {
         const [left, top, right, bottom] = pictureBox(clip, at - clip.timelineIn, { width: asset.width || canvas.width, height: asset.height || canvas.height }, canvas);

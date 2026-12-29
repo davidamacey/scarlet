@@ -63,7 +63,7 @@ export function reportedPictures({ timeline, duration }: LayerReading, { moments
   const read = new Set<string>(), changed = closed.filter(c => c.picture);
   return timeline.tracks.flatMap(track => track.kind !== "video" || track.hidden ? [] : track.clips.flatMap(clip => {
     // A moment is reported to the millisecond, so it can run a hair into the next shot.
-    if (clip.enabled === false || clip.kind === "caption" || read.has(clip.id) || !moments.some(m => overlap(m, clipRange(clip), 0.5 / fps))) return [];
+    if (clip.enabled === false || clip.kind === "caption" || clip.kind === "adjustment" || read.has(clip.id) || !moments.some(m => overlap(m, clipRange(clip), 0.5 / fps))) return [];
     const pieces = recordingOf(clip, library) ? [clip] : piecesOf(track, clip);
     const clips = new Set(pieces.map(c => c.id));
     for (const id of clips) read.add(id);

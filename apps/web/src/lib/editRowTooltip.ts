@@ -336,6 +336,7 @@ function timelineFallbackDetail(edit: EditLike, { timeline, fps }: RowTooltipCon
       for (const clip of track.clips) {
         if (!overlaps(rangeOf(clip))) continue;
         if (clip.kind === "color") return { detail: "Colour card" };
+        if (clip.kind === "adjustment") return { detail: "Adjustment" };
         if (clip.kind === "media" && clip.opacity !== undefined && clip.opacity < 1) {
           return { detail: `${percent(clip.opacity)} opacity` };
         }
@@ -453,7 +454,7 @@ function timelineFallbackDetail(edit: EditLike, { timeline, fps }: RowTooltipCon
       } else if (track.kind === "video" && track.id !== baseVideoId) {
         const hit = track.clips.find(c => exactMatch(rangeOf(c)));
         if (hit) {
-          const detail = hit.kind === "color" ? "Colour card"
+          const detail = hit.kind === "color" ? "Colour card" : hit.kind === "adjustment" ? "Adjustment"
             : hit.kind === "media" && hit.opacity !== undefined && hit.opacity < 1 ? `${percent(hit.opacity)} opacity` : undefined;
           return { kind: "overlay", ...(detail && { detail }) };
         }

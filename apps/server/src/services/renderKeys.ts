@@ -290,9 +290,10 @@ export function resolveRenderVersion(
   let hasLut = timeline.tracks.some(track => track.effects?.some(effect => effect.enabled && effect.type === "lut"));
   let hasTransitions = false;
   for (const track of timeline.tracks) for (const clip of track.clips) {
-    if (clip.kind !== "media" || clip.enabled === false) continue;
+    if (clip.enabled === false) continue;
+    if ("effects" in clip && clip.effects.some(effect => effect.enabled && effect.type === "lut")) hasLut = true;
+    if (clip.kind !== "media") continue;
     for (const id of pictureMedia(clip)) sourceIds.add(id);
-    if (clip.effects.some(effect => effect.enabled && effect.type === "lut")) hasLut = true;
     if (track.kind === "video" && !track.hidden && clip.transitionIn) hasTransitions = true;
   }
   const entry: RenderVersion = { timeline, duration: timelineDuration(timeline), sourceIds, hasLut, hasTransitions, fullKeys: new Map(), windows: new Map() };

@@ -128,7 +128,7 @@ export function findEmptySideShifts(
       // sub-canvas split regions can pair with any other visible track.
       if (underIdx >= 0 && (hasSubRegion ? idx === underIdx : idx <= underIdx)) return;
       for (const clip of track.clips) {
-        if (clip.enabled === false) continue;
+        if (clip.enabled === false || clip.kind === "adjustment") continue;
         if (clip.kind !== "caption" && clip.opacity <= 0) continue;
         const cStart = clip.timelineIn;
         const cEnd = clipEnd(clip);

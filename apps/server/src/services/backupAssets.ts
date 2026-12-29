@@ -25,8 +25,8 @@ function dependencies(timelines: Iterable<Timeline>) {
     for (const track of timeline.tracks) {
       collect(track.effects);
       for (const clip of track.clips) {
+        if ("effects" in clip) collect(clip.effects);
         if (clip.kind === "media") {
-          collect(clip.effects);
           if (clip.transitionIn?.type === "pack" && clip.transitionIn.packId) packs.add(clip.transitionIn.packId);
         } else if (clip.kind === "caption") {
           const family = clip.style?.fontFamily ?? track.captionStyle?.fontFamily ?? timeline.captionStyle?.fontFamily ?? "Inter";

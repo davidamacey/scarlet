@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import path from "node:path";
-import { asHeard, clipEnd, isBlankCaption, mediaSourceWindow, pictureOrder, previewPixelHeight, sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
+import { asHeard, clipEnd, hasEffectKeys, isBlankCaption, mediaSourceWindow, pictureOrder, previewPixelHeight, sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
 import type { Clip, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track, TransitionPlan } from "@scarlet/timeline";
 import { audioEffectDelay, effectKind, hasColorBalance, hasPixelSizedEffect, hasRevisedRegion, hasRevisedSound, lutName } from "./effects.js";
 import { captionCues } from "./captionCues.js";
@@ -250,7 +250,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // The colour of a border or a shadow filled the picture around a full-size clip that got smaller. Only the sections with
   // such a clip are set apart from the ones cached then.
   const size = outputSize(settings, format.quality, format.height, format.height);
-  const edgeRoom = (!format.previousEdgeRoom && track.kind === "video" && !track.hidden && rest.kind !== "caption" &&
+  const edgeRoom = (!format.previousEdgeRoom && track.kind === "video" && !track.hidden && rest.kind !== "caption" && rest.kind !== "adjustment" &&
     needsEdgeRoom(rest, size.width, size.height)) || undefined;
   const placement = { start: fnum(p.pos), end: fnum(p.pos + p.vis), duration: fnum(p.vis) };
   if (rest.kind !== "media") {
@@ -265,7 +265,10 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
     if (format.pictureOnly && visual.kind === "caption") return { ...visual, words: undefined, placement, motion };
     const endSlack = (!format.previousMix && !format.previousPlacement && !format.previousOverlayEnd &&
       visual.kind === "color" && !track.hidden && endsWithinFrameSlack(p, settings.fps)) || undefined;
-    return { ...visual, placement, motion, ...(endSlack ? { endSlack } : {}), ...(short ? { heldEnd: true } : {}), ...(edgeRoom ? { edgeRoom } : {}) };
+    // How far into its moves the section starts. Without any, sections of one look are the same wherever they are in it.
+    const fades = visual.kind !== "caption" && visual.opacityKeyframes?.some(key => key.opacity !== visual.opacityKeyframes![0]!.opacity);
+    const inside = fades || (visual.kind === "adjustment" && hasEffectKeys(visual.effects)) ? { local0: fnum(p.local0) } : {};
+    return { ...visual, ...inside, placement, motion, ...(endSlack ? { endSlack } : {}), ...(short ? { heldEnd: true } : {}), ...(edgeRoom ? { edgeRoom } : {}) };
   }
   // The transition into a clip is drawn from `motion`, where it shows; elsewhere it changes nothing.
   delete (rest as Partial<typeof rest> & { transitionIn?: unknown }).transitionIn;
@@ -524,7 +527,7 @@ export function lutFileStamps(timeline: Timeline, mediaRoot: string, lutRoots?: 
   for (const track of timeline.tracks) {
     collect(track.effects);
     for (const clip of track.clips) {
-      if (clip.kind !== "media" || clip.enabled === false) continue;
+      if ((clip.kind !== "media" && clip.kind !== "adjustment") || clip.enabled === false) continue;
       collect(clip.effects);
     }
   }

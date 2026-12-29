@@ -19,7 +19,7 @@ export * from "./ops.js";
 export { playsInto, slideNeighbours, withHeadAt, withTailAt } from "./trimOps.js";
 export { asHeard, trackHeard } from "./trackMix.js";
 export { linkedPartners } from "./links.js";
-export { effectValueAt, effectsFromStart, hasEffectKeys, opacityAt, opacityLines, seeThrough } from "./keyedValues.js";
+export { effectValueAt, effectsFromStart, hasEffectKeys, movedKeys, opacityAt, opacityLines, seeThrough } from "./keyedValues.js";
 export * from "./transitions.js";
 export * from "./diff.js";
 export * from "./rebase.js";

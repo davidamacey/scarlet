@@ -323,7 +323,7 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
   const storyline = firstVideo && !firstVideo.hidden ? trackLayers(firstVideo.clips, true)[0] ?? [] : [];
   const length = (clip: Clip) => frameOf(clipEnd(clip)) - frameOf(clip.timelineIn);
   /** The picture that ends where this one starts. */
-  const before = (clips: readonly Clip[], clip: Clip) => clips.find(c => c !== clip && c.kind !== "caption" && c.enabled !== false &&
+  const before = (clips: readonly Clip[], clip: Clip) => clips.find(c => c !== clip && (c.kind === "media" || c.kind === "color") && c.enabled !== false &&
     length(c) > 0 && frameOf(clipEnd(c)) === frameOf(clip.timelineIn));
   let directions = false, premiere = false;
   const heard = new Map<string, Set<AudioTrackSelection>>();
@@ -345,7 +345,7 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
     if (t && track.kind === "video" && !track.hidden && (t.type === "dip" || before(track.clips, clip))) {
       const label = transitionKindLabel(t) ?? t.type;
       const extra = t.type === "pack" ? `; its video file is in the Media folder` : "";
-      const onStoryline = storyline.includes(inFile), previous = before(storyline, inFile);
+      const onStoryline = storyline.some(c => c === inFile), previous = before(storyline, inFile);
       // One frame is too short for a transition. A hold on a recording's last frame is one frame long there.
       const tooShort = length(inFile) === 1 ? "it" : previous && length(previous) === 1 ? "the shot before it" : undefined;
       if (!onStoryline || !previous || tooShort) {
@@ -401,6 +401,10 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
       losses.push({ what: `${EFFECT_NAMES[effect.type] ?? effect.type} on track “${track.name}”` });
     }
     for (const clip of track.clips) {
+      if (clip.kind === "adjustment" && clip.enabled !== false && !track.hidden) {
+        const effects = clip.effects.filter(e => e.enabled !== false).map(e => EFFECT_NAMES[e.type] ?? e.type);
+        if (effects.length) losses.push({ at: clip.timelineIn, what: `Adjustment clip${clip.label ? ` “${clip.label}”` : ""} (${effects.join(", ")}): what is under it plays without it` });
+      }
       if (clip.kind !== "color" || clip.enabled === false) continue;
       if (clip.blendMode && clip.blendMode !== "normal") losses.push({ at: clip.timelineIn, what: `${clip.blendMode} blend mode on a color card` });
       if (clip.transform?.borderWidth) losses.push({ at: clip.timelineIn, what: "Layer border on a color card" });

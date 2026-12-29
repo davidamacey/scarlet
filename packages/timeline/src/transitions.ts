@@ -304,7 +304,7 @@ export function planTransitions(timeline: Timeline, media: ReadonlyMap<string, T
     const after = new Map<string, Clip>();
     const clips = pictureOrder(track.clips).filter(c => c.enabled !== false);
     // The clip a transition moves from is the picture that ends at its join, wherever it is stored: footage or a colour.
-    const pictures = clips.map((c, i) => ({ c, i, end: clipEnd(c) })).filter(p => p.c.kind !== "caption").sort((a, b) => a.end - b.end);
+    const pictures = clips.map((c, i) => ({ c, i, end: clipEnd(c) })).filter(p => p.c.kind === "media" || p.c.kind === "color").sort((a, b) => a.end - b.end);
     const endingAt = (at: number, clip: Clip) => {
       const lo = firstIndexBy(pictures, p => p.end >= at - JOIN_SLACK);
       let found: { c: Clip; i: number } | undefined;

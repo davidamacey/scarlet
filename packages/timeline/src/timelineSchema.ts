@@ -378,7 +378,42 @@ export const ColorClip = ClipBase.extend({
 });
 export type ColorClip = z.infer<typeof ColorClip>;
 
-export const Clip = z.discriminatedUnion("kind", [MediaClip, CaptionClip, ColorClip]);
+/**
+ * The picture effects an adjustment clip can carry. Left out are those that read a recording rather than a picture
+ * (`fromLog`, `stabilize`), the one that makes a picture see-through (`chromaKey`), and sound.
+ */
+export const ADJUSTMENT_EFFECTS = [
+  "color", "grade", "lut", "whiteBalance", "shadowsHighlights", "exposure", "colorBalance", "brightness", "contrast", "saturation",
+  "blur", "spotBlur", "pixelate", "sharpen", "videoDenoise", "vignette", "grain", "flip",
+] as const;
+
+/**
+ * Effects with no picture of their own: for its length they are drawn on everything under the clip, taken together as one
+ * picture: the tracks below, and what lies under it on its own track. Clips on the tracks above it and captions are left as they are. Its
+ * `opacity` is how much of the changed picture shows over the unchanged one. A track's effects are for the pictures on
+ * the track, so they don't reach it.
+ */
+export const AdjustmentClip = ClipBase.extend({
+  kind: z.literal("adjustment"),
+  timelineOut: Seconds,
+  effects: z.array(Effect).default([]).superRefine((effects, ctx) => effects.forEach((effect, i) => {
+    if (!(ADJUSTMENT_EFFECTS as readonly string[]).includes(effect.type)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [i, "type"],
+        message: `an adjustment clip can't carry ${effect.type}: it takes ${ADJUSTMENT_EFFECTS.join(", ")}` });
+    }
+    // A grade's mask moves by the seconds of a recording, and this clip plays none.
+    if (effect.type === "grade" && ((effect.params.mask as { keyframes?: unknown[] } | undefined)?.keyframes?.length ?? 0) > 1) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [i, "params", "mask", "keyframes"],
+        message: "a grade's mask can't move on an adjustment clip: give it one keyframe" });
+    }
+  })),
+  opacity: z.number().min(0).max(1).default(1),
+  /** The opacity moving over the clip, as on a media clip. */
+  opacityKeyframes: z.array(OpacityKeyframe).optional(),
+});
+export type AdjustmentClip = z.infer<typeof AdjustmentClip>;
+
+export const Clip = z.discriminatedUnion("kind", [MediaClip, CaptionClip, ColorClip, AdjustmentClip]);
 export type Clip = z.infer<typeof Clip>;
 
 // ---------------------------------------------------------------------------

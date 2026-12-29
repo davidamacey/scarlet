@@ -101,6 +101,7 @@ export function cutLockText(lock: CutLock): string {
         const named = label && `“${label.length > LOCK_LABEL_MAX ? `${label.slice(0, LOCK_LABEL_MAX - 1).trimEnd()}…` : label}”`;
         const thing = clip.kind === "caption" ? named ? `the caption ${named}` : "a caption"
           : clip.kind === "color" ? "a background"
+          : clip.kind === "adjustment" ? "an adjustment"
           : named ?? (track.kind === "audio" ? "a sound" : "another clip");
         return `${thing} runs across it`;
       }

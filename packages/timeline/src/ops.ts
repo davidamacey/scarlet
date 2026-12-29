@@ -5,7 +5,8 @@
 import { z } from "zod/v3";
 import { Seconds, Id, RenderColor } from "./schemaBase.js";
 import { duplicateClipId, WritableTimeline, Clip, SharedEffect, Marker, Track, Timeline, CaptionStyle } from "./timelineSchema.js";
-import type { CaptionClip, CaptionWord, ColorClip, MediaClip } from "./timelineSchema.js";
+import type { AdjustmentClip, CaptionClip, CaptionWord, ColorClip, MediaClip } from "./timelineSchema.js";
+import { closeUnder, isAdjustment, openUnder } from "./adjustmentClips.js";
 import { captionTextFor, isBlankCaption } from "./captions.js";
 import { newId, sameJson } from "./ids.js";
 import { firstIndexBy } from "./intervals.js";
@@ -384,6 +385,11 @@ function rippleTrack(track: Track, op: Removal, splitId = freshClipId) {
   straightenCrossfades(track, op.start, op.end);
   const next: Clip[] = [];
   for (const clip of track.clips) {
+    if (isAdjustment(clip)) {
+      const left = closeUnder(clip, op);
+      if (left) next.push(left);
+      continue;
+    }
     const [left, right] = cutPieces(clip, op, splitId);
     if (left) next.push(left);
     if (right) next.push(shiftClip(right, op.start - op.end));
@@ -421,6 +427,12 @@ function applyDescendingCuts(tl: Timeline, ops: Removal[], splitId = freshClipId
       const stop = clipEnd(clip);
       let last = first;
       while (last < cuts.length && cuts[last]!.start < stop - MEET) last++;
+      if (isAdjustment(clip)) {
+        let left: AdjustmentClip | undefined = clip;
+        for (let i = last - 1; i >= first && left; i--) left = closeUnder(left, cuts[i]!);
+        if (left) next.push(first ? shiftClip(left, -removed[first]!) : left);
+        continue;
+      }
       const tails: Clip[] = [];
       let rest: Clip | undefined = clip;
       for (let i = last - 1; i >= first && rest; i--) {
@@ -590,6 +602,7 @@ function applyStep(tl: Timeline, op: TimelineOp, splitId = freshClipId, batch?: 
           // A gap asked for where two clips meet opens between them. Times are read to four decimals, so the request
           // can miss the join by a few microseconds, and splitting there left a clip of that length on each track.
           if (clip.timelineIn >= op.at - SLIVER) next.push(shiftClip(clip, op.duration));
+          else if (clipEnd(clip) > op.at + SLIVER && isAdjustment(clip)) next.push(openUnder(clip, op.at, op.duration));
           else if (clipEnd(clip) > op.at + SLIVER) {
             const [l, r] = splitClip(clip, op.at, splitId(clip, op));
             next.push(l, shiftClip(r, op.duration));
@@ -699,7 +712,7 @@ export function straightenCrossfades(track: Pick<Track, "clips">, start: number,
 export function clipFitsTrack(clip: Clip, track: Track): boolean {
   if (track.kind === "caption") return clip.kind === "caption";
   if (clip.kind === "caption") return false;
-  return true;
+  return clip.kind !== "adjustment" || track.kind === "video";
 }
 
 /** Words that meet a caption's new edge by less than this only touch it. */
@@ -783,7 +796,7 @@ export function trimHead<T extends Clip>(clip: T, at: number): T {
  * negative), so each stays on the moment of the clip it was on: transform, level, speed, opacity, effect and 360° camera
  * keyframes.
  */
-export function keysFromStart(clip: MediaClip | ColorClip, moved: number): Partial<MediaClip> & Partial<ColorClip> {
+export function keysFromStart(clip: MediaClip | ColorClip | AdjustmentClip, moved: number): Partial<MediaClip> & Partial<ColorClip> {
   const shift = <K extends { time: number }>(keys: K[]) => keys.map(key => ({ ...key, time: key.time - moved }));
   return {
     ...(clip.opacityKeyframes?.length && { opacityKeyframes: shift(clip.opacityKeyframes) }),
@@ -792,8 +805,8 @@ export function keysFromStart(clip: MediaClip | ColorClip, moved: number): Parti
       ...(clip.volumeKeyframes?.length && { volumeKeyframes: shift(clip.volumeKeyframes) }),
       ...(clip.speedKeyframes?.length && { speedKeyframes: shift(clip.speedKeyframes) }),
       ...(clip.sphericalCamera?.keyframes?.length && { sphericalCamera: shiftSphericalCamera(clip.sphericalCamera, -moved) }),
-      ...(clip.effects?.some(effect => effect.keyframes) && { effects: effectsFromStart(clip.effects, moved) }),
     }),
+    ...(clip.kind !== "color" && clip.effects?.some(effect => effect.keyframes) && { effects: effectsFromStart(clip.effects, moved) }),
   };
 }
 

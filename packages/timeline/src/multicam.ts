@@ -591,7 +591,7 @@ export function switchCameraOps(
   const flash = cutSliverLimit(fps);
   const brief = switches.filter(sw => sw.to - sw.from <= 3 * flash);
   const changesIn = (clips: readonly Clip[], ends: boolean) => {
-    const shown = clips.filter(c => c.kind !== "caption" && c.enabled !== false).sort((a, b) => a.timelineIn - b.timelineIn);
+    const shown = clips.filter(c => (c.kind === "media" || c.kind === "color") && c.enabled !== false).sort((a, b) => a.timelineIn - b.timelineIn);
     return shown.flatMap((c, i) => {
       const next = shown[i + 1];
       if (next && Math.abs(next.timelineIn - clipEnd(c)) <= MEET) return goesOn(c, next) ? [] : [next.timelineIn];

@@ -7,10 +7,10 @@
  */
 import { exactRate, holdsInFootage, isDropFrameRate, isRetimed, retimeMap, sourceStartQ, type ExactRate, type HandoffSource } from "./handoff.js";
 import { firstIndexBy } from "./intervals.js";
-import { trackLayers } from "./otio.js";
+import { trackLayers, type LaidClip } from "./otio.js";
 import { poseAt, poseKeys, poseOf, type PoseKey } from "./premiereMotion.js";
 import { add, div, fraction, frames, q, seconds, secondsQ, snapQ, sub, wholeFrame, type Q } from "./rational.js";
-import type { CaptionClip, Clip, ColorClip, Marker, MediaClip, Timeline, Transition } from "./timelineSchema.js";
+import type { CaptionClip, ColorClip, Marker, MediaClip, Timeline, Transition } from "./timelineSchema.js";
 import type { Project } from "./projectSchema.js";
 import { clipEnd } from "./time.js";
 import { transitionKindLabel } from "./transitions.js";
@@ -91,7 +91,7 @@ export interface FcpxmlOptions {
   mixName?: string;
 }
 
-type Layer = { clips: Clip[]; kind: "video" | "audio"; muted: boolean; hidden: boolean; name: string };
+type Layer = { clips: LaidClip[]; kind: "video" | "audio"; muted: boolean; hidden: boolean; name: string };
 
 export function toFcpxml(project: Project, timeline: Timeline, sources: Map<string, HandoffSource>, opts: FcpxmlOptions = {}): string {
   const fps = project.settings.fps;
@@ -248,7 +248,7 @@ export function toFcpxml(project: Project, timeline: Timeline, sources: Map<stri
   }
 
   /** A clip as an `asset-clip` (a still as a `video`, a caption as a `caption`), placed at `offset` on its parent's clock. */
-  function clipNode(clip: Clip, layer: Layer, lane: number, offset: Q, from: number, to: number): { node: Node; localStart: Q } | undefined {
+  function clipNode(clip: LaidClip, layer: Layer, lane: number, offset: Q, from: number, to: number): { node: Node; localStart: Q } | undefined {
     const duration = frames(to - from, rate);
     const laneAttr = lane || undefined;
     if (clip.kind === "caption") {

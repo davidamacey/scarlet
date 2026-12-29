@@ -482,7 +482,7 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
     const track = trackById(trackId);
     if (track?.kind === "video" && (track.hidden || clip.enabled === false)) return "neutral";
     if (clip.kind === "caption") return "text";
-    if (clip.kind === "color") return "overlay";
+    if (clip.kind === "color" || clip.kind === "adjustment") return "overlay";
     const kind = track?.kind;
     if (kind === "audio") return "audio";
     if (kind === "caption") return "text";
@@ -805,6 +805,12 @@ function wholeSaveFacets(before: Timeline, after: Timeline, media: Clocks["media
         }
         if (clip.kind === "color" && match.kind === "color") {
           if (clip.color !== match.color || (clip.opacity ?? 1) !== (match.opacity ?? 1)) {
+            placed.push({ facet: "overlay", range: span, clipId: clip.id });
+          }
+          continue;
+        }
+        if (clip.kind === "adjustment" && match.kind === "adjustment") {
+          if (clip.opacity !== match.opacity || !sameJson(clip.effects, match.effects) || !sameJson(clip.opacityKeyframes ?? [], match.opacityKeyframes ?? [])) {
             placed.push({ facet: "overlay", range: span, clipId: clip.id });
           }
           continue;
