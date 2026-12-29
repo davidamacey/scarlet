@@ -4,6 +4,7 @@ import type { CaptionClip, Clip, MediaClip, Timeline, Track } from "./timelineSc
 import { clipEnd, pictureOrder, JOIN_SLACK, meets, sourceAt, timelineDuration } from "./time.js";
 import { intervalCandidates } from "./intervals.js";
 import { stableStringify } from "./ids.js";
+import { keysAt } from "./adjustmentClips.js";
 import { REBASE_EPS, roundedTime, sameFrame, samePlacement, sameTracks, sourceTimeMap, type TimeMap } from "./timeMap.js";
 import { asHeard } from "./trackMix.js";
 
@@ -102,6 +103,9 @@ function indexedLayers(timeline: Timeline) {
           text: w.text, start: roundedTime(w.start - c.timelineIn), end: roundedTime(w.end - c.timelineIn),
         })) : undefined;
         key = `${track.id}|c|${c.text}|${captionStyle}|${stableStringify({ style: c.style ?? {}, words })}`;
+      } else if (c.kind === "adjustment") {
+        // Its keyframes count from its start, so a cut before it leaves it as it was.
+        key = `${track.id}|a|${stableStringify({ opacity: c.opacity, ...keysAt(c, roundedTime) })}`;
       } else {
         // A colour has no footage to time its keyframes by: they are where they play on the timeline.
         const opacityKeyframes = c.opacityKeyframes?.map(k => ({ ...k, time: roundedTime(c.timelineIn + k.time) }));
@@ -144,7 +148,7 @@ function signature(tracks: ReturnType<typeof indexedLayers>, t: number) {
         if (track.kind === "caption" && !track.hidden)
           captions.push({ content: keyFor(c), source: timedHighlight(c) ? t - c.timelineIn : 0 });
       } else {
-        if (visible) video.push({ content: keyFor(c), source: 0, transition: transitionAt(candidates, c, t, end) });
+        if (visible) video.push({ content: keyFor(c), source: 0, transition: c.kind === "color" ? transitionAt(candidates, c, t, end) : undefined });
       }
     }
   }

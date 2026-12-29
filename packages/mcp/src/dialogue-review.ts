@@ -76,6 +76,7 @@ export async function inspectDialogueSuggestion(client: ScarletClient, change: C
       if (!clip.enabled) continue;
       const lo = Math.max(start, clip.timelineIn), hi = Math.min(end, clip.timelineIn + clipDuration(clip));
       if (hi <= lo) continue;
+      if (clip.kind === "adjustment") continue;
       if (clip.kind !== "media") {
         if (!track.hidden && track.kind !== "audio") { receipt.complete = false; parts.push({ note: { track: track.name, note: "Check the composite overlay in the original." } }); }
         continue;

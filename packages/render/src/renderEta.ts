@@ -97,13 +97,20 @@ export function segmentComplexity(
         hasTransition = true;
       }
 
-      if (clip.kind !== "caption") {
+      if (clip.kind === "media" || clip.kind === "color") {
         if (clip.blendMode && clip.blendMode !== "normal") hasAlphaOrBlend = true;
         if (clip.mask || (clip.kind === "media" && clip.subjectMask) || (clip.transform?.cornerRadius ?? 0) > 0 || clip.transform?.shadow) {
           hasPerPixelAlpha = true;
         }
       }
 
+      if (clip.kind === "adjustment") {
+        for (const effect of clip.effects) {
+          if (effect.enabled === false) continue;
+          if (HEAVY_VIDEO_EFFECTS.has(effect.type)) heavyEffectCount++;
+          else lightEffectCount++;
+        }
+      }
       if (clip.kind === "media") {
         mediaClipCount++;
         const asset = media.get(clip.mediaId);

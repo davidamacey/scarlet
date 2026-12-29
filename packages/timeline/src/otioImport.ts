@@ -8,7 +8,7 @@
  * name, then by the footage and the part of it used — and inherits that
  * clip's transform, volume, fades and effects. A time warp says how fast a clip
  * plays and which way; a speed ramp or a held frame, which OTIO can't say, comes
- * back from the matched clip. Captions don't survive Resolve
+ * back from the matched clip. Captions and adjustment clips don't survive Resolve
  * either; they are re-timed onto the edited cut through the footage, and
  * captions on footage that was cut are dropped.
  */
@@ -18,6 +18,7 @@ import type { CaptionClip, Clip, ColorClip, MediaClip, Timeline, Track, Transiti
 import type { Project } from "./projectSchema.js";
 import { RenderColor } from "./schemaBase.js";
 import { Timeline as TimelineSchema, Transition as TransitionSchema } from "./timelineSchema.js";
+import { isAdjustment } from "./adjustmentClips.js";
 import { makeMediaClip } from "./builders.js";
 import { newId } from "./ids.js";
 import { firstIndex, intervalCandidates } from "./intervals.js";
@@ -253,6 +254,26 @@ function retimeCaption(clip: CaptionClip, ranges: ReturnType<typeof captionRange
   return clips;
 }
 
+/**
+ * No other app holds an adjustment clip, so each is laid over the pictures it was over, from the first of them still in
+ * the video to the last, on its own track or on one put back where that was.
+ */
+function layAdjustments(base: Timeline, draft: Timeline, ranges: ReturnType<typeof captionRangeMap>, frame: number): Track[] {
+  const tracks = draft.tracks.map(track => ({ ...track, clips: [...track.clips] }));
+  base.tracks.forEach((was, i) => {
+    const clips = was.clips.filter(isAdjustment).flatMap(clip => {
+      const kept = ranges(clip.timelineIn, clip.timelineOut), first = kept[0], last = kept.at(-1);
+      return first && last!.end - first.start >= frame ? [{ ...clip, timelineIn: first.start, timelineOut: last!.end }] : [];
+    });
+    if (!clips.length) return;
+    const track = tracks.find(t => t.id === was.id && t.kind === "video");
+    if (track) return void track.clips.push(...clips);
+    const below = new Set(base.tracks.slice(0, i).map(t => t.id));
+    tracks.splice(tracks.findLastIndex(t => below.has(t.id) && t.kind === "video") + 1, 0, { ...was, clips });
+  });
+  return tracks.map(track => ({ ...track, clips: track.clips.sort((a, b) => a.timelineIn - b.timelineIn) }));
+}
+
 /** Keyframes timed from `from`'s start, timed instead from a clip of the same footage that reads from `sourceIn` at `speed`. */
 function retimedKeys<K extends { time: number }>(keys: K[] | undefined, from: MediaClip, sourceIn: number, speed: number) {
   return keys?.map(k => ({ ...k, time: (from.sourceIn - sourceIn + k.time * from.speed) / speed }));
@@ -479,10 +500,11 @@ function stripLinkedAudioTwins(tracks: Track[], base: Timeline, independentAudio
   return tracks.filter((t) => t.kind !== "audio" || t.clips.length || base.tracks.some((b) => b.id === t.id));
 }
 
-/** Re-time captions and markers from `base` onto `draft` through surviving footage. */
+/** Re-time captions, adjustment clips and markers from `base` onto `draft` through surviving footage. */
 function retimeCaptionsAndMarkers(base: Timeline, draft: Timeline, linked: ReadonlyMap<Track, string>, fps: number): Timeline {
   const captions = base.tracks.filter(t => t.kind === "caption");
-  if (!captions.length && !base.markers.length) return draft;
+  const adjusted = base.tracks.some(t => t.clips.some(isAdjustment));
+  if (!captions.length && !base.markers.length && !adjusted) return draft;
   // Captions and chapters follow the picture when its generated sound lane was hand-trimmed independently.
   const linkedIds = new Set([...linked.keys()].map(track => track.id));
   const timing = { ...draft, tracks: draft.tracks.filter(t => !linkedIds.has(t.id)) };
@@ -502,7 +524,8 @@ function retimeCaptionsAndMarkers(base: Timeline, draft: Timeline, linked: Reado
     const time = map(m.time);
     return time === null ? [] : [{ ...m, time, end: m.end !== undefined ? (map(m.end) ?? undefined) : undefined }];
   });
-  return TimelineSchema.parse({ ...draft, tracks: [...draft.tracks, ...captionTracks], markers });
+  const tracks = adjusted ? layAdjustments(base, draft, captionRange ??= captionRangeMap(base, timing, fps, map), frame) : draft.tracks;
+  return TimelineSchema.parse({ ...draft, tracks: [...tracks, ...captionTracks], markers });
 }
 
 /**

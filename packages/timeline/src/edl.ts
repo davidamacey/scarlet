@@ -69,6 +69,7 @@ export function toEdl(project: Project, timeline: Timeline, sources: ReadonlyMap
   const pictureTracks = timeline.tracks.filter(t => t.kind === "video" && !t.hidden && t.clips.length);
   const soundTracks = timeline.tracks.filter(t => t.kind === "audio" && !t.muted && t.clips.length);
   const layers = (track: Track) => trackLayers(track.clips, false, track.kind === "audio").filter(lane => lane.length);
+  for (const track of pictureTracks) if (track.clips.some(c => c.kind === "adjustment" && c.enabled !== false)) missing.push(`adjustment clips, on ${track.name}`);
   const [main, ...overlays] = pictureTracks.flatMap(track => layers(track).map(clips => ({ track, clips })));
   for (const { track } of overlays) missing.push(`video above the main track, on ${track.name}`);
 

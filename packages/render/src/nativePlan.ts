@@ -532,6 +532,10 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
         if (reason) return fallback(reason);
         continue;
       }
+      if (clip.kind === "adjustment") {
+        if (clip.opacity > 0 && clip.effects.some(effect => effect.enabled !== false)) return fallback("adjustment clip");
+        continue;
+      }
       if (clip.kind !== "media") continue;
       const asset = media.get(clip.mediaId);
       if (!asset) return fallback("missing asset");

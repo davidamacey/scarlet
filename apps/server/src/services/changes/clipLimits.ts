@@ -10,9 +10,9 @@ type Asset = Pick<MediaAsset, "kind" | "duration">;
 type Fade = "audioFadeIn" | "audioFadeOut" | "videoFadeIn" | "videoFadeOut";
 
 const mediaClips = (tl: Timeline) => tl.tracks.flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media"));
-/** Every effect list of a timeline: its master sound, each track's and each media clip's. */
+/** Every effect list of a timeline: its master sound, each track's and each clip's. */
 const effectLists = (tl: Timeline): Effect[][] => [tl.audioEffects ?? [], ...tl.tracks.flatMap(t => [t.effects ?? [],
-  ...t.clips.flatMap(c => c.kind === "media" ? [c.effects] : [])])];
+  ...t.clips.flatMap(c => "effects" in c ? [c.effects] : [])])];
 const changed = <K extends keyof MediaClip>(clip: MediaClip, was: MediaClip | undefined, keys: readonly K[]) =>
   !was || keys.some(k => JSON.stringify(clip[k]) !== JSON.stringify(was[k]));
 

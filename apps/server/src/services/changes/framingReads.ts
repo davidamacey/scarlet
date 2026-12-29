@@ -12,7 +12,7 @@ function layoutOf(timeline: Timeline) {
   return (time: number) => {
     const layers = [];
     for (const { track, clip } of at(time)) {
-      if (track.kind !== "video" || track.hidden || !clip.enabled || clip.kind === "caption" || !clip.opacity) continue;
+      if (track.kind !== "video" || track.hidden || !clip.enabled || clip.kind === "caption" || clip.kind === "adjustment" || !clip.opacity) continue;
       const { transform, mask, opacity, blendMode } = clip;
       const layer = { transform, mask, opacity, blendMode };
       layers.push(clip.kind === "color" ? { ...layer, color: clip.color } : {

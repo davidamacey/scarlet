@@ -313,6 +313,11 @@ function describeClip(clip: Clip, fps = 30): string {
   if (clip.kind === "caption") {
     return `${clip.id} ${range} caption "${truncate(clip.text, 60)}"${off}`;
   }
+  if (clip.kind === "adjustment") {
+    const on = clip.effects.filter(e => e.enabled !== false).map(e => e.type).join(",") || "none";
+    const strength = clip.opacityKeyframes?.length ? ` opacity keys ${clip.opacityKeyframes.length}` : clip.opacity < 1 ? ` opacity ${round3(clip.opacity)}` : "";
+    return `${clip.id}${label} ${range} adjustment effects ${on}${strength}${off}`;
+  }
   return `${clip.id}${label} ${range} color ${clip.color}${off}`;
 }
 

@@ -6,7 +6,7 @@
  */
 import { exactRate, holdsInFootage, isRetimed, sourceStart, type HandoffSource } from "./handoff.js";
 import type { MediaAsset } from "./mediaSchema.js";
-import type { Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
+import type { AdjustmentClip, Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
 import type { Project } from "./projectSchema.js";
 import { wholeFrame } from "./rational.js";
 import { sourceOffsetAt } from "./speedRamp.js";
@@ -136,18 +136,21 @@ export function toOtio(project: Project, timeline: Timeline, opts: OtioExportOpt
   };
 }
 
+/** A clip another app's timeline can hold. An adjustment clip has no picture to write as one (`handoffLosses` lists it). */
+export type LaidClip = Exclude<Clip, AdjustmentClip>;
+
 /**
  * A track's clips can overlap, where one track of another app can't. Give overlapping clips parallel layers.
  * A picture is drawn over the clips before it in picture order, so on a picture track each clip goes above every earlier clip it
  * overlaps. Sound has no order, so on a sound track each clip takes the lowest layer free for its whole length: a
  * run of crossfades alternates between two layers instead of climbing one a join.
  */
-export function trackLayers(clips: Clip[], includeDisabled = false, sound = false): Clip[][] {
-  const lanes: Array<{ clips: Clip[]; end: number }> = [{ clips: [], end: 0 }];
+export function trackLayers(clips: Clip[], includeDisabled = false, sound = false): LaidClip[][] {
+  const lanes: Array<{ clips: LaidClip[]; end: number }> = [{ clips: [], end: 0 }];
   // After ripples, neighbours can overlap in the thirteenth decimal. That is a join, not a second layer.
-  const overlaps = (lane: { clips: Clip[]; end: number }, clip: Clip, end: number) =>
+  const overlaps = (lane: { clips: LaidClip[]; end: number }, clip: Clip, end: number) =>
     lane.end > clip.timelineIn + 1e-6 && lane.clips.some((c) => c.timelineIn < end - 1e-6 && clip.timelineIn < clipEnd(c) - 1e-6);
-  const order = (sound ? clips : pictureOrder(clips)).filter((c) => c.enabled !== false || includeDisabled);
+  const order = (sound ? clips : pictureOrder(clips)).filter((c): c is LaidClip => c.kind !== "adjustment" && (c.enabled !== false || includeDisabled));
   if (sound) order.sort((a, b) => a.timelineIn - b.timelineIn);
   for (const clip of order) {
     const end = clipEnd(clip);
@@ -172,7 +175,7 @@ function otioTracks(track: Track, kind: "Video" | "Audio", rate: number, media: 
 }
 
 function otioTrack(
-  track: Track, clips: Clip[], layer: number, kind: "Video" | "Audio", rate: number,
+  track: Track, clips: LaidClip[], layer: number, kind: "Video" | "Audio", rate: number,
   media: Map<string, MediaAsset>, opts: OtioExportOptions,
 ): unknown {
   const children: unknown[] = [];
@@ -225,7 +228,7 @@ function otioTrack(
 }
 
 /** `frames` is the clip's length on the timeline in project frames. */
-function otioClip(clip: Clip, frames: number, rate: number, media: Map<string, MediaAsset>, opts: OtioExportOptions): unknown {
+function otioClip(clip: LaidClip, frames: number, rate: number, media: Map<string, MediaAsset>, opts: OtioExportOptions): unknown {
   const effects: unknown[] = [];
   let mediaReference: unknown;
   let sourceRange: OtioTimeRange;

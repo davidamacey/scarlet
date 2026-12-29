@@ -30,7 +30,7 @@ export function pictureEntranceReader(timeline: Timeline, media: readonly Media[
   const frames = new Set<number>();
   for (const track of timeline.tracks) for (const clip of track.clips) {
     if (clip.kind === "media") clips.set(clip.id, clip);
-    if (track.kind !== "video" || track.hidden || !clip.enabled || clip.kind === "caption" || clip.opacity <= 0) continue;
+    if (track.kind !== "video" || track.hidden || !clip.enabled || clip.kind === "caption" || clip.kind === "adjustment" || clip.opacity <= 0) continue;
     for (const t of [clip.timelineIn, clipEnd(clip)]) if (t > 0) frames.add(Math.ceil(t * fps - epsilon));
   }
   const transitions = planTransitions(timeline, assets, fps);
@@ -38,7 +38,7 @@ export function pictureEntranceReader(timeline: Timeline, media: readonly Media[
   function picture(frame: number) {
     const t = frame / fps + epsilon;
     const visible = hits(t).findLast(({ track, clip }) => track.kind === "video" && !track.hidden && clip.enabled &&
-      clip.kind !== "caption" && clip.opacity > 0 && (clip.kind === "color" || assets.get(clip.mediaId)?.kind !== "audio"))?.clip;
+      clip.kind !== "caption" && clip.kind !== "adjustment" && clip.opacity > 0 && (clip.kind === "color" || assets.get(clip.mediaId)?.kind !== "audio"))?.clip;
     if (visible?.kind !== "media" || assets.get(visible.mediaId)?.kind !== "video" ||
         transitions.layers.has(visible.id) || transitions.motions.get(visible.id)?.some(m => m.start <= t && t < m.end)) return;
     return visible;

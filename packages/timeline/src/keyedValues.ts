@@ -1,4 +1,4 @@
-import type { ColorClip, Effect, MediaClip } from "./timelineSchema.js";
+import type { AdjustmentClip, ColorClip, Effect, MediaClip } from "./timelineSchema.js";
 import { eased, type KeyframeEase } from "./easing.js";
 import { firstIndexBy } from "./intervals.js";
 import { cutsOut } from "./subjectMask.js";
@@ -8,7 +8,7 @@ import { lineTimes } from "./volume.js";
  * A clip's opacity `time` seconds from its start: its `opacity`, times its keyframes' there. Before the first keyframe
  * it is the first's, after the last the last's, and between two it moves as the earlier one's ease says.
  */
-export function opacityAt(clip: Pick<MediaClip | ColorClip, "opacity" | "opacityKeyframes">, time: number): number {
+export function opacityAt(clip: Pick<MediaClip | ColorClip | AdjustmentClip, "opacity" | "opacityKeyframes">, time: number): number {
   const keys = clip.opacityKeyframes;
   if (!keys?.length) return clip.opacity;
   return clip.opacity * keyedAt(keys.map(key => ({ ...key, value: key.opacity })), time);
@@ -40,6 +40,12 @@ export function effectsFromStart(effects: readonly Effect[], moved: number): Eff
     ...effect,
     keyframes: Object.fromEntries(Object.entries(effect.keyframes).map(([param, keys]) => [param, keys.map(key => ({ ...key, time: key.time - moved }))])),
   });
+}
+
+/** Keyframes each at the time `to` gives it. Where two then meet, the later one stays. */
+export function movedKeys<K extends { time: number }>(keys: readonly K[], to: (time: number) => number): K[] {
+  const moved = [...keys].sort((a, b) => a.time - b.time).map(key => ({ ...key, time: to(key.time) }));
+  return moved.filter((key, i) => !(moved[i + 1] && moved[i + 1]!.time - key.time < 1e-9));
 }
 
 /** A clip that is less than fully opaque somewhere, by its opacity, its keyframes or the subject cut out of it. */

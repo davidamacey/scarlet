@@ -299,7 +299,7 @@ export function editDetail(change: Partial<Change> | undefined, edit: DetailEdit
         .filter(t => t.kind === "video" && t.id !== baseVideoId)
         .flatMap(t => t.clips)
         .filter(c => c.enabled !== false && overlapOf(rangeOf(c)) > TOUCH)
-        .map(c => c.kind === "color" ? "A color card" : mediaName(c))
+        .map(c => c.kind === "color" ? "A color card" : c.kind === "adjustment" ? "An adjustment" : mediaName(c))
         .filter((s): s is string => !!s))];
       if (!names.length) return;
       return names.length > 2 ? `${names.slice(0, 2).join(" · ")} · ${names.length - 2} more` : names.join(" · ");
@@ -369,6 +369,7 @@ export function editDetail(change: Partial<Change> | undefined, edit: DetailEdit
     if (!clip || !added(clip, step)) return [];
     if (clip.kind === "caption") return [quote(clip.text)];
     if (clip.kind === "color") return ["A color card"];
+    if (clip.kind === "adjustment") return ["An adjustment"];
     const name = mediaName(clip);
     const track = typeof trackId === "string" ? trackOf.get(trackId) : undefined;
     const moves = levelWords(clip.volumeKeyframes, clip.volume ?? 1), cleaned = voiceWords(clip.effects);
@@ -652,6 +653,7 @@ export function editComparison(change: Partial<Change> | undefined, edit: Detail
     if (trackKind && trackKind !== (kind === "audio" ? "audio" : "video")) return;
     if (kind === "graphic") return edit.label?.trim() || mediaName(clip);
     if (kind === "overlay" && clip.kind === "color") return "A color card";
+    if (kind === "overlay" && clip.kind === "adjustment") return "An adjustment";
     if (["insert", "restore", "overlay", "broll", "audio"].includes(kind)) return mediaName(clip);
   };
   for (const [id, after] of changes) {

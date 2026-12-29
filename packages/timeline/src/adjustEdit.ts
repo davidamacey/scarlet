@@ -1,6 +1,6 @@
 import type { Change } from "./changeSchema.js";
 import type { MediaAsset } from "./mediaSchema.js";
-import { applyOps, type TimelineOp } from "./ops.js";
+import { applyOps, keysFromStart, type TimelineOp } from "./ops.js";
 import type { TimeRange } from "./schemaBase.js";
 import { splitJoinOps } from "./splitJoin.js";
 import { clipDuration, clipEnd, sourceAt, sourceToTimeline, timelineDuration } from "./time.js";
@@ -335,7 +335,7 @@ function findOverlayMatch(head: Timeline, range: TimeRange, fps: number, media?:
     const lastIdx = sorted.findIndex(c => c.id === last.id);
     const prevEnd = firstIdx > 0 ? clipEnd(sorted[firstIdx - 1]!) : 0;
     const nextStart = lastIdx >= 0 && lastIdx + 1 < sorted.length ? sorted[lastIdx + 1]!.timelineIn : totalDur;
-    if (first.kind === "caption" || first.kind === "color") {
+    if (first.kind !== "media") {
       minStart = Math.max(minStart, prevEnd);
     } else {
       const asset = assets.get(first.mediaId);
@@ -346,7 +346,7 @@ function findOverlayMatch(head: Timeline, range: TimeRange, fps: number, media?:
         minStart = Math.max(minStart, prevEnd, first.timelineIn - earlier);
       }
     }
-    if (last.kind === "caption" || last.kind === "color") {
+    if (last.kind !== "media") {
       maxEnd = Math.min(maxEnd, nextStart);
     } else {
       const asset = assets.get(last.mediaId);
@@ -601,8 +601,9 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
     const updateOverlayClip = (clip: Clip, clipStart: number, clipOut: number): TimelineOp | undefined => {
       const newDur = clipOut - clipStart;
       if (newDur <= EPS) return undefined;
-      if (clip.kind === "caption" || clip.kind === "color") {
-        return { op: "updateClip", clipId: clip.id, patch: { timelineIn: clipStart, timelineOut: clipOut } };
+      if (clip.kind !== "media") {
+        return { op: "updateClip", clipId: clip.id, patch: { timelineIn: clipStart, timelineOut: clipOut,
+          ...(clip.kind !== "caption" && clipStart !== clip.timelineIn && keysFromStart(clip, clipStart - clip.timelineIn)) } };
       }
       const asset = assets.get(clip.mediaId);
       // A freeze frame holds the frame at `sourceIn` for any length, as a still does.

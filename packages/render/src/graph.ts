@@ -21,12 +21,15 @@ import path from "node:path";
 import {
   asHeard,
   cutsOut,
+  effectsFromStart,
   hasEffectKeys,
   mediaSourceWindow,
+  movedKeys,
   pictureOrder,
   parseColor,
   speedAt,
   speedRampSlices,
+  type AdjustmentClip,
   type BlendMode,
   type Clip,
   type ColorClip,
@@ -965,6 +968,42 @@ async function writeFilterGraph(
     overlay(lbl, canvasAligned ? { x: "0", y: "0" } : overlayPosition(tf, "t"), moves, p, clip.blendMode);
   };
 
+  /**
+   * Draw an adjustment clip's effects on the stack as it is by now, the pictures under it already laid on one another.
+   * The stack has one picture on every frame from the section's start, so nothing is trimmed or moved in time: outside
+   * the clip its changed copy just isn't shown.
+   */
+  const adjust = async (clip: AdjustmentClip, p: Placement) => {
+    const effects = playedEffects(clip.effects, effectCtx).filter(e => e.enabled !== false);
+    if (!effects.length || clip.opacity <= 0) return;
+    // Its keyframes count from its start, and the stack's clock from the section's.
+    const lead = p.local0 - p.pos;
+    const sdrGraded = !!hdrOutput && hasSdrGrade(effects), tenBit = !!hdrOutput && !sdrGraded;
+    const filters = effectFilters(hasEffectKeys(effects) ? effectsFromStart(effects, lead) : effects, "video", {
+      ...effectCtx, sourceYuv: tenBit ? "yuv420p10le" : "yuv420p", tenBit, pixelScale: H / settings.height,
+      gradeClock: { localStart: 0, sourceStart: 0, speed: 0 },
+    });
+    if (!filters.length) return;
+    const strength = opacityFilters({ opacity: clip.opacity, ...(clip.opacityKeyframes && { opacityKeyframes: movedKeys(clip.opacityKeyframes, t => t - lead) }) }, { tenBit });
+    // As on a clip in an HDR video (`sdrGraded`): a grade is made on the SDR picture, whose highlights it can't bring back.
+    const chain = [
+      ...(sdrGraded ? await toneMapFor(hdrOutput, undefined) : []), ...filters,
+      ...(sdrGraded ? convertTransfer("sdr", hdrOutput, true) : tenBit ? ["format=yuv420p10le", hdrTags] : fromRgb("yuv420p")),
+      ...(strength.length && tenBit ? ["format=yuva420p10le"] : []), ...strength,
+    ].join(",");
+    directPicture = undefined;
+    const out = label("s"), { enable } = overlayWindow(p);
+    if (!strength.length && p.pos <= FRAME_SLACK && p.pos + p.vis >= D - FRAME_SLACK) {
+      lines.push(`${stack}${chain}${out}`);
+    } else {
+      const [kept, taken, changed] = [label("ak"), label("at"), label("ac")];
+      // Before FFmpeg 7 `enable` is asked at the wrong picture's time (`overlay`).
+      const window = old ? `x='if(${enable},0,W)':y=0:eof_action=pass` : `x=0:y=0:eof_action=pass:enable='${enable}'`;
+      lines.push(`${stack}split=2${kept}${taken}`, `${taken}${chain}${changed}`, `${kept}${changed}overlay=${window}${overlayFormat}${out}`);
+    }
+    stack = out;
+  };
+
   /** Slices of a ramp that share one part of the recording. */
   const SPLIT = 16;
 
@@ -1196,6 +1235,10 @@ async function writeFilterGraph(
 
       if (clip.kind === "color") {
         if (showVideo) videoForColor(clip, p, stopsShort(p, fps, endsAtCut(clip, timeline.tracks, fps), true), track.effects);
+        continue;
+      }
+      if (clip.kind === "adjustment") {
+        if (showVideo) await adjust(clip, p);
         continue;
       }
       if (clip.kind !== "media") continue;

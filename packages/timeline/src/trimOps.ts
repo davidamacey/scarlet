@@ -5,9 +5,10 @@
  */
 import { Clip as ClipSchema } from "./timelineSchema.js";
 import type { Clip, Timeline, Track } from "./timelineSchema.js";
+import { isAdjustment } from "./adjustmentClips.js";
 import { clipDuration, clipEnd, findClipLocation, meets, sourceAt } from "./time.js";
 import {
-  CROSSFADE_TOL, MEET, OpError, SLIVER, clipFitsTrack, cutPieces, keysFromStart, shiftClip, sortClips, straightenCrossfades, trimHead,
+  CROSSFADE_TOL, MEET, OpError, SLIVER, clipFitsTrack, cutPieces, keysFromStart, shiftClip, sortClips, splitClip, straightenCrossfades, trimHead,
   trimTail, withoutSplitAt, type PieceId, type TimelineOp,
 } from "./ops.js";
 
@@ -167,6 +168,9 @@ export function applyEditOp(tl: Timeline, op: EditOp, splitId: PieceId, apply: (
       const start = clip.timelineIn, end = clipEnd(clip);
       if (op.op === "insertClip") {
         if (op.trackIds && !op.trackIds.includes(track.id)) throw new OpError(`the insert must include track ${track.id}, which the clip goes on`, op);
+        // An adjustment clip goes on over a gap, where the new clip would lie under it on this track: it makes way as footage does.
+        track.clips = track.clips.flatMap(under => isAdjustment(under) && under.timelineIn < start - SLIVER && clipEnd(under) > start + SLIVER
+          ? splitClip(under, start, splitId(under, op)) : [under]);
         apply({ op: "rippleInsertGap", at: start, duration: end - start, ...(op.trackIds && { trackIds: op.trackIds }) });
       } else {
         straightenCrossfades(track, start, end);

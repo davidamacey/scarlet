@@ -657,6 +657,18 @@ describe("telling what an applied edit did", () => {
     const wholeResize = { ...change([]), ops: undefined };
     expect(editKinds(wholeResize, [one], { before: withScreenAndInset, after: resized, media })).toEqual(["reframe"]);
   });
+
+  it("calls an adjustment clip an overlay, added, changed or saved whole", () => {
+    const look = (saturation: number, opacity = 1) => ({ id: "look", kind: "adjustment" as const, enabled: true, opacity, timelineIn: 10, timelineOut: 20,
+      effects: [{ type: "color", params: { saturation }, enabled: true }] });
+    const graded = (clip = look(0)) => after(t => t.tracks.push({ ...upper, clips: [clip] }));
+    const whole = { ...change([]), ops: undefined };
+    expect(editKinds(change([{ op: "addClip", trackId: "v2", clip: look(0) }]), [one], { before: base, after: graded() })).toEqual(["overlay"]);
+    expect(editKinds(change([{ op: "addClip", trackId: picture.id, clip: look(0) }]), [one], { before: base })).toEqual(["overlay"]);
+    expect(editKinds(whole, [one], { before: base, after: graded() })).toEqual(["overlay"]);
+    expect(editKinds(whole, [one], { before: graded(), after: graded(look(0.5)) })).toEqual(["overlay"]);
+    expect(editKinds(whole, [one], { before: graded(), after: graded(look(0, 0.5)) })).toEqual(["overlay"]);
+  });
 });
 
 describe("telling an edit that only left a marker for the editor", () => {

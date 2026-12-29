@@ -81,7 +81,8 @@ function passageReader(timeline: Timeline) {
     // Captions aren't compared: one that reaches into the passage is written again by a cut beside it.
     const tracks = layers.flatMap(({ track, clipsIn }) => {
       if (over.has(track.id) || track.kind === "caption") return [];
-      const clips = clipsIn(start, end).filter(c => c.timelineIn < end - EPS && clipEnd(c) > start + EPS).map(c => {
+      // Nor is what an adjustment clip over it does to the picture.
+      const clips = clipsIn(start, end).filter(c => c.kind !== "adjustment" && c.timelineIn < end - EPS && clipEnd(c) > start + EPS).map(c => {
         const { id, label, shot: _shot, ...shifted } = shiftClip(trimTail(trimHead(c, start), end), -start);
         // How a clip is framed, still or moving, isn't what it plays: a pass that punched in on footage a staged cut waits on left the
         // cut's footage where it was, and applying the editor's approval refused it as changed (2026-11-15). Nor is how loud it plays,
@@ -105,7 +106,7 @@ function passageReader(timeline: Timeline) {
 
 /** Stretches where some picture shows, whatever it is. */
 const shown = (timeline: Timeline) => mergeRanges(timeline.tracks.flatMap(t => t.kind !== "video" || t.hidden ? []
-  : t.clips.filter(c => c.kind !== "media" || c.enabled).map(c => ({ start: c.timelineIn, end: clipEnd(c) }))), EPS);
+  : t.clips.filter(c => c.kind !== "adjustment" && (c.kind !== "media" || c.enabled)).map(c => ({ start: c.timelineIn, end: clipEnd(c) }))), EPS);
 const covers = (ranges: TimeRange[], range: TimeRange) => ranges.some(r => r.start <= range.start + EPS && r.end >= range.end - EPS);
 
 /** Where its own levels leave a recording silent in a passage, in seconds from the passage's start. */
