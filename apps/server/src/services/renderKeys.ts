@@ -45,6 +45,7 @@ import {
   intervalCandidates,
   mediaSourceWindow,
   planPlaybackSegments,
+  pictureMedia,
   planSegments,
   previewPixelHeight,
   planTransitions,
@@ -290,7 +291,7 @@ export function resolveRenderVersion(
   let hasTransitions = false;
   for (const track of timeline.tracks) for (const clip of track.clips) {
     if (clip.kind !== "media" || clip.enabled === false) continue;
-    sourceIds.add(clip.mediaId);
+    for (const id of pictureMedia(clip)) sourceIds.add(id);
     if (clip.effects.some(effect => effect.enabled && effect.type === "lut")) hasLut = true;
     if (track.kind === "video" && !track.hidden && clip.transitionIn) hasTransitions = true;
   }
@@ -388,7 +389,7 @@ export function windowRenderVersion(entry: RenderVersion, range: TimeRange, sett
       if (clip.enabled === false) return false;
       const visible = transitionClips.has(clip.id) || (clip.timelineIn < range.end && clipEnd(clip) > range.start);
       if (!visible && !(audible(clip) && (wholeTrack || (clip.timelineIn < end && clipEnd(clip) > start)))) return false;
-      if (clip.kind === "media") sourceIds.add(clip.mediaId);
+      if (clip.kind === "media") for (const id of pictureMedia(clip)) sourceIds.add(id);
       return true;
     });
     return { ...track, clips };

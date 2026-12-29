@@ -1,5 +1,5 @@
 import { AREA_SLACK, areaAt, type AreaBox, type AreaSide, type HeldArea } from "@scarlet/shared";
-import { clipEnd, sameJson, sourceAt, Transform as TransformSchema, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
+import { clipEnd, cutsOut, sameJson, sourceAt, Transform as TransformSchema, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { pct1, round3 } from "./analysis.js";
 import { clipFramingKey, isClipFramed, maskRectAt, mirrored, pictureBox, type Box } from "./framing.js";
 
@@ -71,7 +71,7 @@ export function showAreaFindings(before: Timeline | null, after: Timeline, media
   const size = (clip: MediaClip) => ({ width: assets.get(clip.mediaId)!.width || canvas.width, height: assets.get(clip.mediaId)!.height || canvas.height });
   /** Whether a picture fills the video at `at`, with nothing of what is under it showing through. */
   const hides = (c: MediaClip, at: number) => {
-    if (c.opacity < 1 || (c.blendMode ?? "normal") !== "normal" || assets.get(c.mediaId)!.hasAlpha || c.mask || c.transform?.rotation) return false;
+    if (c.opacity < 1 || (c.blendMode ?? "normal") !== "normal" || assets.get(c.mediaId)!.hasAlpha || c.mask || cutsOut(c) || c.transform?.rotation) return false;
     if (at < c.timelineIn + (c.videoFadeIn ?? 0) || at >= clipEnd(c) - (c.videoFadeOut ?? 0)) return false;
     if (c.keyframes?.some(k => k.mask || k.transform?.rotation || k.transform?.cropLeft !== undefined || k.transform?.cropRight !== undefined || k.transform?.cropTop !== undefined || k.transform?.cropBottom !== undefined)) return false;
     const [l, t, r, b] = pictureBox(c, at - c.timelineIn, size(c), canvas);

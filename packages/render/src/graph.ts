@@ -20,6 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   asHeard,
+  cutsOut,
   hasEffectKeys,
   mediaSourceWindow,
   pictureOrder,
@@ -47,6 +48,7 @@ import { removeTemporary } from "./heldFile.js";
 import { seekInput } from "./matroskaSeek.js";
 import { NO_INDEX, OWN_CLOCK, PICTURE_EDGE, ROUNDED, beatOf, breaksRate, counted, declaredRate, earlyEnd, exactRate, fromMoment, hair, hasSteadyRate, heldFrames, isUneven, nearsEnd, onScreenSeek, opensWithin, pictureAt, pictureEnd, pictureFrom, pictureOn, promisesRate, showsUntil, standsStill, timedHolds } from "./pictureSeek.js";
 import { packedGraphicPath, restoreGraphicFile } from "./graphicRestore.js";
+import { cutOut, limited, matteRead, matteShape, matteStream, pastMask, wornMask, type SubjectMask } from "./matte.js";
 import { checkedGraphicFile } from "./graphicKey.js";
 import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, hasPixelSizedEffect, hasSdrGrade, logConversionFilters, onlyColors, playedEffects, staticOnStill } from "./effects.js";
 import { convertTransfer, transferTag } from "./hdrConversion.js";
@@ -280,6 +282,8 @@ interface MediaPicture {
   sourceWindow?: SourceWindow;
   /** Precomputed speed-ramp slices when `clip.speedKeyframes` is active. */
   rampSlices?: SpeedRampSlice[];
+  /** The clip's subject mask, as `matteStream` pairs it with the pictures that are read. */
+  matte?: { worn: SubjectMask; picture: string; mask: string; width: number; height: number; pixFmt?: string; unpaired?: string };
 }
 
 // Only restored projects carry these files. A backup never installs its packs in the shared library.
@@ -600,7 +604,7 @@ async function writeFilterGraph(
     return Math.max(clip.sourceIn, end - (rate ? 1 / rate : 0));
   };
 
-  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { copyOpaque, still, tiles, cudaScale, resizes, unpaired, sharedStart, opening, clock, held, heldStatic, short, filled, trimByEnd, lag = 0, repeats, sourceYuv, colors, toneMap, stillLook, shrinks, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, pixelScale, sourceWindow, rampSlices }: MediaPicture) => {
+  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { copyOpaque, still, tiles, cudaScale, resizes, unpaired, sharedStart, opening, clock, held, heldStatic, short, filled, trimByEnd, lag = 0, repeats, sourceYuv, colors, toneMap, stillLook, shrinks, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, pixelScale, sourceWindow, rampSlices, matte }: MediaPicture) => {
     const speed = clip.speed ?? 1;
     const tenBit = !!hdrOutput && !!sourceHdr;
     const freeze = Boolean(clip.freezeFrame) || Boolean(heldStatic);
@@ -611,15 +615,35 @@ async function writeFilterGraph(
     const taken = (length: number) => trimByEnd ? `trim=end=${fnum(length - lag)}` : `trim=duration=${fnum(Math.max(0.001, length - lag))}`;
     const moves = motionsOf(clip.id);
     const chain = [...opening];
+    // What moves the picture in time, before its mask is laid on it, does the same to the mask (`matte.ts`).
+    const times = [...opening];
+    const inTime = (...steps: string[]) => { chain.push(...steps); times.push(...steps); };
     const div = speed !== 1 && !still ? `/${fnum(speed)}` : "";
     const localStart = videoClockStart(clip, p.local0, clipEffects);
-    const pictureFilters = effectFilters(clipEffects, "video", {
+    const effectContext = {
       ...effectCtx, sourceYuv, still, tenBit: tenBit && !source?.hasAlpha, constantAlpha: opaque && !still && !freeze && staticOnStill(clipEffects), pixelScale,
       gradeClock: {
         localStart, sourceStart: reversed ? reverseFrameStart(clip, sourceWindow?.end ?? clip.sourceOut) : (sourceWindow?.start ?? clip.sourceIn),
         speed: freeze || still || opts.singleFrame ? 0 : reversed ? -speed : speed, ramp: rampSlices,
       },
-    });
+    };
+    const worn = matte && { ...matte, mask: label("mz"), hdr: tenBit, name: () => `mt${labelN++}` };
+    let pictureFilters: string[], beforeMask = clipEffects;
+    if (!matte || !worn) pictureFilters = effectFilters(clipEffects, "video", effectContext);
+    else {
+      const steady = (e: Effect) => e.type === "stabilize" && e.enabled !== false;
+      const alpha = source?.hasAlpha !== false || hasAlphaVaryingEffect(clipEffects, false);
+      if (cutsOut(clip)) {
+        if (clipEffects.some(steady)) warn(`clip ${clip.id}: stabilize ignored, as the clip's mask can't follow what it moves`);
+        pictureFilters = effectFilters(clipEffects.filter(e => !steady(e)), "video", effectContext);
+        stillLook = [...stillLook, cutOut({ ...worn, alpha })];
+      } else {
+        // The mask limits what is set on the clip. Its track's effects are for everything on the track, and a picture is steadied as a whole.
+        const own = beforeMask = clipEffects.filter(e => clip.effects.includes(e) && !steady(e));
+        pictureFilters = [limited(effectFilters(own, "video", effectContext), own, { ...worn, alpha }),
+          ...effectFilters(clipEffects.filter(e => !own.includes(e)), "video", { ...effectContext, sourceYuv: false })];
+      }
+    }
     const dress = [...toneMap, ...pictureFilters, ...stillLook];
     // On a recording that is drawn small, they wait for the small picture. See `unpairedLayout` for the layout before it.
     // One whose colours have the wrong name (`yuvInputFilters`) gets the right one first: FFmpeg 9 doesn't scale it without.
@@ -674,9 +698,9 @@ async function writeFilterGraph(
         nextName: () => `tf${labelN++}`,
       });
       const clipClock = [...repeatFirst, loopTrim, `setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`];
-      chain.push("trim=end_frame=1");
+      inTime("trim=end_frame=1");
       chain.push(...colors, ...toneMap);
-      if (keyed) chain.push(...clipClock);
+      if (keyed) inTime(...clipClock);
       chain.push(...pictureFilters, ...stillLook);
       // A still's pixel-aspect tag is ignored as image viewers do, so the fit and the cover check agree.
       if (still) chain.push("setsar=1");
@@ -700,35 +724,36 @@ async function writeFilterGraph(
       });
       if (cudaScale) chain.push(`scale_cuda=w=${W}:h=${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:format=yuv420p:interp_algo=bicubic`, "hwdownload", "format=yuv420p");
       if (opts.singleFrame && (reversed || ramped)) {
-        chain.push("trim=end_frame=1", "setpts=PTS-STARTPTS");
+        inTime("trim=end_frame=1", "setpts=PTS-STARTPTS");
       } else {
-        chain.push(sharedStart === undefined ? taken(srcDur)
+        inTime(sharedStart === undefined ? taken(srcDur)
           : `trim=start=${fnum(sharedStart)}:end=${fnum(sharedStart + p.vis)}`);
-        if (reversed) chain.push("setpts=PTS-STARTPTS", "reverse", "setpts=PTS-STARTPTS");
-        if (ramped && rampSlices) chain.push(`setpts='(${speedRampPtsExpr(rampSlices)})/TB'`);
-        else chain.push(`setpts=(PTS-STARTPTS)${div}`);
+        if (reversed) inTime("setpts=PTS-STARTPTS", "reverse", "setpts=PTS-STARTPTS");
+        if (ramped && rampSlices) inTime(`setpts='(${speedRampPtsExpr(rampSlices)})/TB'`);
+        else inTime(`setpts=(PTS-STARTPTS)${div}`);
         if (!opts.singleFrame) {
           // A ramp keeps its pictures' own times. The first can come more than half a frame after the cut: fill up to it.
-          chain.push(ramped ? `${onFrames}:start_time=0` : onFrames);
-          if (ramped) chain.push(`trim=duration=${fnum(p.vis)}`);
+          inTime(ramped ? `${onFrames}:start_time=0` : onFrames);
+          if (ramped) inTime(`trim=duration=${fnum(p.vis)}`);
           framed = true;
         }
       }
-      if (localStart > 0) chain.push(`setpts=PTS${offset(localStart)}`);
+      if (localStart > 0) inTime(`setpts=PTS${offset(localStart)}`);
       chain.push(...large);
       chain.push(...stages.prepare);
       chain.push(...stages.animate);
     } else if (freeze) {
       // Freeze frame without animated zoom: process frame 0 once, then repeat for the clip's visible duration.
-      chain.push("trim=end_frame=1");
+      inTime("trim=end_frame=1");
       chain.push(...colors, ...toneMap);
       if (!keyed) chain.push(...pictureFilters, ...stillLook);
       // As for a photo, fit the held frame once. Fades and transitions still run on the clip's clock below.
       const fittedOnce = !keyed && (opaque || Boolean(heldStatic)) && !tf.base.shadow && !tf.base.borderWidth && !tf.mask && !isAnimatedTransform(tf);
       const fit = transformChain(tf, W, H, { tenBit, opaque, singleFrame: opts.singleFrame || fittedOnce, name: () => `round${labelN++}`, old }, frameAspect);
       if (fittedOnce) chain.push(...fit);
-      if (!opts.singleFrame) chain.push(...repeatFirst, loopTrim);
-      chain.push(`setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`);
+      const clipClock = [...(opts.singleFrame ? [] : [...repeatFirst, loopTrim]), `setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`];
+      if (keyed) inTime(...clipClock);
+      else chain.push(...clipClock);
       if (keyed) chain.push(...pictureFilters, ...stillLook);
       if (!fittedOnce) chain.push(...fit);
     } else {
@@ -738,24 +763,27 @@ async function writeFilterGraph(
         !isAnimatedTransform(tf) && staticOnStill(clipEffects);
       const repeat = repeatFirst;
       // Repeat the first picture on the clock the image demuxer's loop gives a still: one tick a frame.
-      if (held && !fittedOnce) chain.push(...colors, ...repeat);
+      if (held && !fittedOnce) {
+        chain.push(...colors);
+        inTime(...repeat);
+      }
       // Download only the preview-sized picture for the CPU compositor.
       if (cudaScale) chain.push(`scale_cuda=w=${W}:h=${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:format=yuv420p:interp_algo=bicubic`, "hwdownload", "format=yuv420p");
       // Source → clip-local time (speed applied, shifted so the first visible frame
       // sits at local0, which keeps fades and keyframes in clip time).
       const clipTime: string[] = [];
       if (opts.singleFrame && (reversed || ramped)) {
-        chain.push("trim=end_frame=1", `setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`);
+        inTime("trim=end_frame=1", `setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`);
       } else if (reversed || ramped) {
-        chain.push(taken(srcDur), "setpts=PTS-STARTPTS");
-        if (reversed) chain.push("reverse", "setpts=PTS-STARTPTS");
+        inTime(taken(srcDur), "setpts=PTS-STARTPTS");
+        if (reversed) inTime("reverse", "setpts=PTS-STARTPTS");
         if (ramped && rampSlices) {
-          chain.push(`setpts='(${speedRampPtsExpr(rampSlices)})/TB'`, onFrames, `trim=duration=${fnum(p.vis)}`);
+          inTime(`setpts='(${speedRampPtsExpr(rampSlices)})/TB'`, onFrames, `trim=duration=${fnum(p.vis)}`);
           framed = true;
         } else {
-          chain.push(`setpts=(PTS-STARTPTS)${div}`);
+          inTime(`setpts=(PTS-STARTPTS)${div}`);
         }
-        if (localStart > 0) chain.push(`setpts=PTS${offset(localStart)}`);
+        if (localStart > 0) inTime(`setpts=PTS${offset(localStart)}`);
       } else if (clock && ("graphicOffset" in clock || "offset" in clock || "clipOffset" in clock)) {
         // Bound the source before extending its final frame: a trim must never pull in the
         // next picture (or a picture before `sourceIn`). One extra tick supplies the fps
@@ -781,7 +809,7 @@ async function writeFilterGraph(
           : `trim=start=${fnum(sharedStart)}:end=${fnum(sharedStart + p.vis)}`);
         clipTime.push(`setpts=(PTS-STARTPTS)${div}${localStart > 0 ? offset(localStart) : ""}`);
       }
-      if (!fittedOnce) chain.push(...clipTime);
+      if (!fittedOnce) inTime(...clipTime);
       // Standard outputs work in SDR. Original quality keeps the source's HDR signal through the transform, unless the
       // clip has a grade (`sdrGraded` below).
       chain.push(...(held && !fittedOnce ? dress : large));
@@ -834,7 +862,14 @@ async function writeFilterGraph(
     if (joined >= 0 && chain.some((step, i) => i > joined && /^(?:fps|tpad)=/.test(step))) chain.splice(joined, 0, "tpad=stop_mode=clone:stop=1");
     pictures.set(clip.id, { file: inputs[idx]!, args: inputArgs[idx]!, steps: chain, forgets });
     const timed = untimed ? timedHolds(chain, media.get(clip.mediaId)?.fps || fps) : chain;
-    const srcPad = tiles === undefined ? `[${idx}:v]` : `[${idx}:g:${tiles}]`;
+    if (matte && worn) {
+      // Paired with the picture's, the mask's stream ends as its last picture begins, and a step that puts pictures on the
+      // video's frames dropped that one. Another of it keeps the time. Backwards, the last one is there after the turn.
+      if (!still && !freeze && !opts.singleFrame) times.splice(times.indexOf("reverse") + 1, 0, "tpad=stop_mode=clone:stop=1");
+      const steps = [...(untimed ? timedHolds(times, media.get(clip.mediaId)?.fps || fps) : times), ...matteShape(matte.worn, matte, beforeMask, () => `ms${labelN++}`)];
+      lines.push(`${matte.mask}${steps.join(",") || "null"}${worn.mask}`);
+    }
+    const srcPad = matte ? matte.picture : tiles === undefined ? `[${idx}:v]` : `[${idx}:g:${tiles}]`;
     // A recording that fills the frame can have another shape by now, but that fits inside the frame as well.
     const size = layerSize(tf, W, H, source, smooth, frameAspect), full = layerSize(tf, W, H, frameAspect ?? { width: W, height: H }, smooth, frameAspect);
     const certain = !resizes || size?.width === full?.width && size?.height === full?.height;
@@ -1218,6 +1253,11 @@ async function writeFilterGraph(
       // and approved in, the SDR picture every preview and other export shows, and on HDR values they come out another
       // colour. Such a clip is tone-mapped first, as there, and goes into the HDR output as an SDR clip does.
       const sdrGraded = !!hdrOutput && !!hdr && hasSdrGrade(pictureEffects);
+      // What moves the whole picture is no effect that a mask could limit.
+      const subject = wantVideo ? wornMask(clip, pictureEffects.filter(e => clip.effects.includes(e) && e.enabled !== false &&
+        effectKind(e.type) === "video" && e.type !== "flip" && e.type !== "stabilize")) : undefined;
+      const maskAsset = subject && media.get(subject.mediaId);
+      if (subject && !maskAsset) warn(`clip ${clip.id}: its mask (media ${subject.mediaId}) is not in project; drawn without it`);
       // A verified, zero-based PCM movie needs no scan of its opening pictures to mix sound.
       // The required seek inspection below handles sample selection even if this optional probe fails.
       const sound = wantAudio && opts.audioOnly && opts.indexedInputs &&
@@ -1243,7 +1283,7 @@ async function writeFilterGraph(
         const rampSlices = ramped ? speedRampSlices(clip, visible.local0, visible.vis) : undefined;
         // A section lying completely inside a moving graphic's recorded static hold decodes one frame and repeats it.
         const graphicHold = !opts.singleFrame && !still && !freeze && !reversed && !ramped && !shared &&
-          asset.kind === "graphic" && asset.fps && firstPicture === 0 && visible.vis >= 4 / fps &&
+          !maskAsset && asset.kind === "graphic" && asset.fps && firstPicture === 0 && visible.vis >= 4 / fps &&
           !pictureEffects.some(e => e.enabled !== false && effectKind(e.type) === "video")
           ? asset.graphic?.holds?.find(h => {
             const step = 1 / asset.fps!;
@@ -1327,7 +1367,7 @@ async function writeFilterGraph(
           (!opts.decoder.endsWith("-hevc") || hardwareCodec === "hvc1");
         // The last test reads the file: these frames stay on the GPU, where a clip stored sideways is not turned. Colour
         // effects follow on the small picture, as they do where the CPU shrinks a picture to half its size or less.
-        const cudaScale = !!accelerate && opts.decoder === "cuda" && !frameAspect && asset.hasAlpha === false &&
+        const cudaScale = !!accelerate && opts.decoder === "cuda" && !maskAsset && !frameAspect && asset.hasAlpha === false &&
           !!asset.width && !!asset.height && asset.height > H && asset.width * H === asset.height * W &&
           !clip.transform && !clip.mask && !clip.keyframes?.length && !freeze && !heldStatic && !reversed && !ramped &&
           (!clipEffects.length || (onlyColors(clipEffects) && 2 * W * H <= asset.width * asset.height)) &&
@@ -1418,16 +1458,17 @@ async function writeFilterGraph(
         const input = proxy?.file ?? file, inputSeek = Math.max(0, pictureSeek - (proxy?.start ?? 0));
         const sharedFrom = !shared ? 0 : onBeat ? pictureAt(shared.start, rate, own, firstPicture) : shared.start / fps;
         const early = !still && (loose || (asset.kind === "video" && NO_INDEX.test(input))) ? await onScreenSeek(input, inputSeek, opts) : undefined;
+        const from = shared ? sharedFrom : early?.from ?? inputSeek + lag;
         const idx = tiles !== undefined ? addInput([...TILES_INPUT, "-t", fnum(p.vis)], file, undefined, false)
           : held ? addInput(["-t", fnum(p.vis)], file)
-          : shared ? await open(file, sharedFrom, (shared.end - shared.start) / fps)
-          : await open(input, early?.from ?? inputSeek + lag, readDur + (coarse ? tick : 0), !!early);
+          : shared ? await open(file, from, (shared.end - shared.start) / fps)
+          : await open(input, from, readDur + (coarse ? tick : 0), !!early);
         const unnamed = unnamedMatrix(read, asset);
         const unpaired = old && asset.kind === "video" && !still && !proxy && !cudaScale ? unpairedLayout((await verifiedProbe(asset))?.pixFmt, !!accelerate) : undefined;
         // What is read says how its pictures are stored: a preview copy isn't always in its recording's colours. One of an HDR
         // recording is in the video's. A Log picture gets there with its curve, and needs only the name of its matrix.
         // A preview copy is small already, and so is what `cudaScale` leaves. A palette has to be read before anything else is done.
-        const shrinks = asset.kind === "video" && !still && !freeze && !heldStatic && !proxy && !cudaScale && read?.pixFmt !== "pal8" && onlyColors(pictureEffects)
+        const shrinks = asset.kind === "video" && !still && !freeze && !heldStatic && !proxy && !cudaScale && !maskAsset && read?.pixFmt !== "pal8" && onlyColors(pictureEffects)
           ? shrinksPicture(tf, W, H, asset, smooth, frameAspect) : undefined;
         const colors = hdr ? [] : [
           // FFmpeg 8 takes a palette to BT.601 whatever it is asked for. From RGB it does as it is asked.
@@ -1463,6 +1504,20 @@ async function writeFilterGraph(
           (!old || (asset.fps ?? 0) * clip.speed >= fps) &&
           !smooth && asset.width === W && asset.height === H && !motionsOf(clip.id).length && opaqueOriginal(clip, asset, track.effects)
           ? opaqueCanvasWindow(tf.base, W, H) : undefined;
+        let matte: MediaPicture["matte"];
+        if (subject && maskAsset) {
+          const stored = still ? undefined : read ?? await probeRead();
+          const size = proxy ? stored : photo ?? (asset.width && asset.height ? asset : stored);
+          const { width = W, height = H } = size ?? {};
+          const maskFile = mediaPath(maskAsset), opened = matteRead(subject, maskAsset, still ? 0 : from + (proxy?.start ?? 0));
+          // Each clip reads its own, as a stream can be read once.
+          const maskIdx = addInput(opened.args, maskFile, opened.start > 0 ? await seekInput(maskFile, opened.start, opts) : undefined, false);
+          matte = { worn: subject, width, height, pixFmt: stored?.pixFmt, unpaired, ...matteStream({
+            picture: tiles === undefined ? `[${idx}:v]` : `[${idx}:g:${tiles}]`, matte: `[${maskIdx}:v]`, width, height, at: opened.at,
+            fps: maskAsset.fps, timeBase: stored?.videoTimeBase, label, lines }) };
+          const past = still ? undefined : pastMask(subject, maskAsset, freeze ? { start: clip.sourceIn, end: clip.sourceIn } : visWin, Math.min(rate, maskAsset.fps || rate));
+          if (past) warn(`clip ${clip.id}: ${past}`);
+        }
         await videoForMedia(clip, idx, visible, {
           copyOpaque: visibleCanvas && opaqueCanvasSource(await verifiedProbe(asset), W, H) ? visibleCanvas : undefined,
           still,
@@ -1500,11 +1555,12 @@ async function writeFilterGraph(
           smooth,
           source: { width: photo?.width ?? asset.width, height: photo?.height ?? asset.height, hasAlpha: asset.hasAlpha, sar: (smooth || motionsOf(clip.id).length) && !still ? sampleAspectRatio(await verifiedProbe(asset)) : 1 },
           // A single frame has no frames to share a mask with. Audio, disabled, and opaque-preserving video effects keep alpha fixed.
-          opaque: !opts.singleFrame && asset.hasAlpha === false && !hasAlphaVaryingEffect(pictureEffects, false),
+          opaque: !opts.singleFrame && !(maskAsset && cutsOut(clip)) && asset.hasAlpha === false && !hasAlphaVaryingEffect(pictureEffects, false),
           effects: pictureEffects,
           pixelScale,
           sourceWindow: visWin,
           rampSlices,
+          matte,
         });
         if (opts.directPicture && opts.pictureOnly && !opts.pictureFilter && !opts.singleFrame && firstLayer && !shared && !proxy && !still && !opening.length && !logConversion && unnamed !== "bt601" && !motionsOf(clip.id).length &&
             directExportPicture(clip, visible, asset, await verifiedProbe(asset), W, H, fps, D, track.effects)) {

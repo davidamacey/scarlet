@@ -270,6 +270,8 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // The transition into a clip is drawn from `motion`, where it shows; elsewhere it changes nothing.
   delete (rest as Partial<typeof rest> & { transitionIn?: unknown }).transitionIn;
   const asset = media.get(rest.mediaId);
+  // The mask itself is among the clip's own settings. This is the file it is read from.
+  const matte = rest.subjectMask ? { matte: mediaFingerprint(media.get(rest.subjectMask.mediaId), format) } : {};
   const mergedEffects = track.effects?.length ? [...rest.effects, ...track.effects] : rest.effects;
   // Footage off the project's frames is drawn filled to them. Saying so here sets its sections apart from the ones
   // cached before it was, and leaves every other clip's part of the key as it has been.
@@ -390,7 +392,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   if (!renderSourceHash(asset) || mergedEffects.some(effect => effect.enabled && effect.type === "lut" && (beforeCounted || !format.luts?.some(([name]) => name === lutName(effect.params))))) {
     // Pending/legacy sources retain the old placement-sensitive identity, and so do LUTs whose files aren't said beside
     // it. With those said, a cut no longer redraws every later shot that has a look from a LUT.
-    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, fileClock, frameFill, lastFrame, endSlack, trimTail, heldEnd, heldStart, pastEnd, onScreen, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, colorBalance, revisedRegion, frameClock, motion, smoothTransform, edgeRoom, fromLog, pictureFadeLead, ...clipSound };
+    return { ...rest, ...matte, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, fileClock, frameFill, lastFrame, endSlack, trimTail, heldEnd, heldStart, pastEnd, onScreen, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, colorBalance, revisedRegion, frameClock, motion, smoothTransform, edgeRoom, fromLog, pictureFadeLead, ...clipSound };
   }
   const { sourceIn, sourceOut: _out, ...input } = rest;
   const audioStart = rest.audioFadeIn || rest.audioFadeOut || rest.volumeKeyframes?.length ? p.local0 : 0;
@@ -401,7 +403,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
     const start = Math.max(0, p.clipDur - duration);
     return duration > 0 && start <= p.local0 + p.vis + 1 / settings.fps + (beforeCounted ? 0 : 1e-6) ? fnum(start) : undefined;
   };
-  return { ...input, ...(beforeCounted ? {} : keyedTimes(rest)), placement, media: mediaFingerprint(asset, format),
+  return { ...input, ...matte, ...(beforeCounted ? {} : keyedTimes(rest)), placement, media: mediaFingerprint(asset, format),
     seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
     videoStart: fnum(videoStart), audioStart: fnum(audioStart), rampStart, shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
     pictureClock, fileClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, endSlack, trimTail, heldEnd, heldStart, pastEnd, onScreen, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, colorBalance, revisedRegion, frameClock, motion, smoothTransform, edgeRoom, fromLog, pictureFadeLead, ...clipSound };

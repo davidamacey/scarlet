@@ -620,7 +620,7 @@ function movesBeforeSwitch({ changes, picture, filling, blended, assets }: Pictu
     const shownFrom = visibleSince;
     if (outgoing !== incoming) visibleSince = change.exactAt;
     if (outgoing?.kind !== "media" || !outgoing.keyframes?.length || !incoming || clipIdentity(outgoing) === clipIdentity(incoming)) continue;
-    if (outgoing.mask || incoming.mask || blended(change)) continue;
+    if (outgoing.mask || incoming.mask || outgoing.subjectMask || (incoming.kind === "media" && incoming.subjectMask) || blended(change)) continue;
     if (near(incoming.timelineIn, change.exactAt, 0.002) && clipFadesIn(incoming, incoming.kind === "media" ? assets.get(incoming.mediaId) : undefined)) continue;
     if (near(clipEnd(outgoing), change.exactAt, 0.002) && clipFadesOut(outgoing, assets.get(outgoing.mediaId))) continue;
 

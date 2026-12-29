@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { TRANSITION_RENDER_REVISION, effectKind, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, graphicFileStamp, isStillAsset, lutFileStamps, mediaFilePath, nativePictureKey, packFiles, parseRate, probeMedia, readsRangeInRgb, renderTimelineFrame, renderTimelineFrameFFmpeg, timelinePreviewDecoder, transitionPackStamps, webmAlpha, webmAlphaPacks, type CaptionFonts } from "@scarlet/render";
-import { clipEnd, intervalCandidates, isPlaybackWindow, previewPixelHeight, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planTransitions, snapToFrame, timelineDuration, type MediaAsset, type Project, type Timeline, type TimeRange, type TransitionMotion } from "@scarlet/timeline";
+import { clipEnd, intervalCandidates, isPlaybackWindow, pictureMedia, previewPixelHeight, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planTransitions, snapToFrame, timelineDuration, type MediaAsset, type Project, type Timeline, type TimeRange, type TransitionMotion } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { fullRenderContext, RenderKind, RenderRequest, type Render, type WsEvent } from "@scarlet/shared";
@@ -43,7 +43,7 @@ function plainSourceFrame(visible: Timeline["tracks"], range: TimeRange, project
   const track = visible[0], clip = track?.clips[0];
   if (visible.length !== 1 || track?.kind !== "video" || track.effects?.length || track.clips.length !== 1 ||
       clip?.kind !== "media" || clip.speed !== 1 || clip.reverse || clip.freezeFrame ||
-      clip.speedKeyframes?.length || clip.keyframes?.length || clip.effects.length || clip.transform || clip.mask ||
+      clip.speedKeyframes?.length || clip.keyframes?.length || clip.effects.length || clip.transform || clip.mask || clip.subjectMask ||
       clip.opacity !== 1 || (clip.blendMode && clip.blendMode !== "normal") || clip.videoFadeIn || clip.videoFadeOut ||
       clip.timelineIn > range.start || clipEnd(clip) < range.end) return;
   const source = aligned.get(clip.mediaId);
@@ -97,8 +97,10 @@ function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map
     const files = new Set<string>();
     const visible = visibleIn(range);
     for (const { clips } of visible) for (const clip of clips) {
-      const file = clip.kind === "media" && paths.get(clip.mediaId);
-      if (file) files.add(file);
+      for (const id of clip.kind === "media" ? pictureMedia(clip) : []) {
+        const file = paths.get(id);
+        if (file) files.add(file);
+      }
     }
     const frame = { ...timeline, tracks: visible };
     const luts = lutFileStamps(frame, ctx.paths.media(project.id), ctx.paths.lutRoots);
@@ -127,7 +129,7 @@ function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map
       for (const clip of track.clips) {
         if (clip.kind === "media" && iphoneHdr.has(clip.mediaId)) {
           hasIphone = true;
-          if (clip.transform || clip.mask || clip.opacity !== 1 || clip.videoFadeIn || clip.videoFadeOut ||
+          if (clip.transform || clip.mask || clip.subjectMask || clip.opacity !== 1 || clip.videoFadeIn || clip.videoFadeOut ||
               (clip.blendMode && clip.blendMode !== "normal") || clip.keyframes?.length) onlyIphone = false;
         } else onlyIphone = false;
       }

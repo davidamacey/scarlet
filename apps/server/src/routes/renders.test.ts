@@ -1083,6 +1083,39 @@ it("reuses a plain source frame after a ripple trim but keeps different frames a
   expect((await frame(trimmed, 14, unverified.headers.get("ETag")!)).status).toBe(200);
 });
 
+it("draws a frame again when its clip gets a mask, and when the mask's file changes", async () => {
+  const { ctx } = workspace;
+  const mediaDir = ctx.paths.media(project.id);
+  mkdirSync(mediaDir, { recursive: true });
+  makeSolidClip(join(mediaDir, "camera.mp4"), "red");
+  makeSolidClip(join(mediaDir, "mask.mp4"), "black");
+  ctx.repos.projects.update(project.id, { settings: { width: 160, height: 90, fps: 25 } });
+  const camera = { ...ctx.repos.projects.get(project.id)!.media[0]!, fps: 25, duration: 2, hasAlpha: false,
+    previewClock: { frameRate: "25/1", startPts: 0, videoStart: 0 } };
+  ctx.repos.projects.putMedia(project.id, camera, "ready");
+  ctx.repos.projects.putMedia(project.id, { ...camera, id: "mask", name: "Mask", path: "mask.mp4" }, "ready");
+  const shot = timelineFromKeepRanges(project.id, camera.id, [{ start: 0, end: 2 }]);
+  const plain = storeVersion(ctx, project.id, shot, { parent: null }).version;
+  const clip = shot.tracks[0]!.clips[0]!;
+  if (clip.kind !== "media") throw Error("Expected a camera shot");
+  clip.subjectMask = { mediaId: "mask", sourceStart: 0, use: "cutout", invert: false, feather: 0, grow: 0 };
+  const masked = storeVersion(ctx, project.id, shot, { parent: null }).version;
+  const still = async (version: string, tag?: string) => {
+    const res = await workspace.app.request(`/api/projects/${project.id}/versions/${version}/frame?frame=10&format=160x90@25&view=thumbnail`, {
+      headers: { Authorization: `Bearer ${accessToken(ctx)}`, ...(tag && { "If-None-Match": tag }) },
+    });
+    return { status: res.status, tag: res.headers.get("ETag")!, bytes: Buffer.from(await res.arrayBuffer()) };
+  };
+  const whole = await still(plain), cut = await still(masked, whole.tag);
+  expect([whole.status, cut.status]).toEqual([200, 200]);
+  expect(cut.bytes).not.toEqual(whole.bytes);
+  expect((await still(masked, cut.tag)).status).toBe(304);
+  makeSolidClip(join(mediaDir, "mask.mp4"), "white");
+  const other = await still(masked, cut.tag);
+  expect(other.status).toBe(200);
+  expect(other.bytes).not.toEqual(cut.bytes);
+});
+
 it("keeps plain thumbnails and monitor frames across unrelated imports but refreshes the visible recording", async () => {
   const { ctx } = workspace;
   const mediaDir = ctx.paths.media(project.id);

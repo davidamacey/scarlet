@@ -20,8 +20,10 @@ it("rechecks the inputs of a range export and keeps the other sources' metadata 
       { id: "picture", kind: "video", name: "Picture", path: "picture.mp4", duration: 4, hash: "unverified" },
       { id: "sound", kind: "audio", name: "Sound", path: "sound.wav", hash: "outside" },
       { id: "incoming", kind: "video", name: "Incoming", path: "incoming.mp4", duration: 4, hash: "unverified" },
+      { id: "mask", kind: "video", name: "Mask", path: "mask.mkv", duration: 4, hash: "unverified" },
     );
     const timeline = timelineFromKeepRanges(project.id, "picture", [{ start: 0, end: 1 }]);
+    (timeline.tracks[0]!.clips[0] as MediaClip).subjectMask = { mediaId: "mask", sourceStart: 0, use: "cutout", invert: false, feather: 0, grow: 0 };
     // The incoming transition borrows picture from a clip whose ordinary start is after the excerpt.
     timeline.tracks[0]!.clips.push(makeMediaClip("incoming", 1, 2, 1, { transitionIn: { type: "dissolve", duration: 1, direction: "left" } }));
     timeline.tracks[1]!.clips.push(makeMediaClip("sound", 0, 1, 2));
@@ -35,6 +37,8 @@ it("rechecks the inputs of a range export and keeps the other sources' metadata 
     expect(media[0]!.hash).not.toBe("unverified");
     expect(media[1]).toEqual(project.media[1]);
     expect(media[2]!.hash).not.toBe("unverified");
+    // The file that the picture's mask is read from.
+    expect(media[3]!.hash).not.toBe("unverified");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

@@ -24,6 +24,7 @@ import { applyOps, splitClip, trimHead, trimTail, type TimelineOp } from "./ops.
 import { plays } from "./audible.js";
 import type { AudioTrackSelection, MediaAsset } from "./mediaSchema.js";
 import type { TimeRange } from "./schemaBase.js";
+import { cutsOut } from "./subjectMask.js";
 import { Timeline as TimelineSchema, Transform, type Clip, type Effect, type MediaClip, type Timeline, type Track } from "./timelineSchema.js";
 import { carriesAudio, clipEnd, snapToFrame, sourceAt, timelineDuration, uniqueId } from "./time.js";
 
@@ -54,7 +55,7 @@ const COLOR_EFFECTS: ReadonlySet<string> = new Set(["brightness", "contrast", "s
 const colorOf = (clip: MediaClip) => clip.effects.filter(e => e.enabled !== false && COLOR_EFFECTS.has(e.type)).map(({ type, params }) => ({ type, params }));
 
 /** How a clip's picture sits on the video. */
-type Framing = Pick<MediaClip, "transform" | "keyframes" | "mask">;
+type Framing = Pick<MediaClip, "transform" | "keyframes" | "mask" | "subjectMask">;
 
 /**
  * A piece's framing over its own stretch. Cut from a longer clip it keeps all of that clip's keyframes. The ones it plays
@@ -82,11 +83,11 @@ const fitted = (picture: number, video: number, turned: boolean) => {
 
 /**
  * Whether a camera's framing suits it alone on screen. Drawn smaller, moved to a side further than it reaches past the
- * edges, cut down to half its picture or less, or cut to a shape, it was made to sit over another picture or beside
+ * edges, cut down to half its picture or less, cut to a shape or cut out, it was made to sit over another picture or beside
  * one. `camera` and `video` are their shapes, width over height.
  */
-function framedAlone({ transform, keyframes = [], mask }: Framing, camera: number, video: number): boolean {
-  if (mask || keyframes.some(k => k.mask)) return false;
+function framedAlone({ transform, keyframes = [], mask, subjectMask }: Framing, camera: number, video: number): boolean {
+  if (mask || cutsOut({ subjectMask }) || keyframes.some(k => k.mask)) return false;
   const poses = keyframes.length ? keyframes.map(k => ({ ...transform, ...k.transform })) : [transform];
   return poses.every(pose => {
     const { x, y, scale, rotation, cropLeft, cropRight, cropTop, cropBottom } = Transform.parse(pose ?? {});
@@ -115,15 +116,18 @@ function anglePiece(angle: MediaClip, from: number, to: number): MediaClip {
 export type CameraFraming = Omit<Framing, "transform"> & { transform?: Partial<Transform> };
 
 /** Show a camera's whole picture in place of its framing. One filmed on its side or upside down stays turned. */
-function showWhole(piece: MediaClip, { transform, keyframes, mask }: Framing, camera: number, video: number): CameraFraming {
+function showWhole(piece: MediaClip, { transform, keyframes, mask, subjectMask }: Framing, camera: number, video: number): CameraFraming {
   for (const key of ["transform", "keyframes", "mask"] as const) delete piece[key];
+  // One that limits the camera's effects shows the whole picture already.
+  const cut = cutsOut({ subjectMask });
+  if (cut) delete piece.subjectMask;
   const rotation = keyframes?.[0]?.transform.rotation ?? transform?.rotation ?? 0;
   if (rotation % 90 === 0 && rotation % 360 !== 0) {
     const { across, down } = fitted(camera, video, quarterTurn(rotation));
     piece.transform = Transform.parse({ rotation, scale: 1 / Math.max(across, down) });
   }
   const set = Object.entries(transform ?? {}).filter(([key, value]) => value && !(key === "scale" && value === 1));
-  return { ...(set.length && { transform: Object.fromEntries(set) }), ...(keyframes?.length && { keyframes }), ...(mask && { mask }) };
+  return { ...(set.length && { transform: Object.fromEntries(set) }), ...(keyframes?.length && { keyframes }), ...(mask && { mask }), ...(cut && { subjectMask }) };
 }
 
 export interface SyncSegment {
@@ -772,7 +776,7 @@ export function switchCameraOps(
       const hi = Math.min(sw.to, cEnd);
       if (hi - lo <= EPS) continue;
       const piece = { ...anglePiece(c, lo, hi), id: nextClipId(newId("clip")), ...(sw.label && { label: sw.label }) };
-      const framing = framingOver(piece);
+      const framing = { ...framingOver(piece), subjectMask: piece.subjectMask };
       if (!framedAlone(framing, camera, video)) framingOff.set(piece.id, showWhole(piece, framing, camera, video));
       sliced.push(piece);
     }

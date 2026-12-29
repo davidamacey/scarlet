@@ -4,6 +4,7 @@ export * from "./easing.js";
 export * from "./schemaBase.js";
 export * from "./mediaSchema.js";
 export * from "./timelineSchema.js";
+export { cutsOut, pictureMedia } from "./subjectMask.js";
 export * from "./projectSchema.js";
 export * from "./changeSchema.js";
 export * from "./time.js";

@@ -105,7 +105,7 @@ export function inspectionPictures(ctx: Ctx) {
             if (clip.enabled === false || clip.timelineIn >= range.end || clipEnd(clip) <= range.start) continue;
             if (track.kind === "video" && clip.kind === "media" && iphoneIds.has(clip.mediaId)) {
               hasIphone = true;
-              if (clip.transitionIn || clip.transform || clip.mask || clip.opacity !== 1 || clip.videoFadeIn || clip.videoFadeOut ||
+              if (clip.transitionIn || clip.transform || clip.mask || clip.subjectMask || clip.opacity !== 1 || clip.videoFadeIn || clip.videoFadeOut ||
                   (clip.blendMode && clip.blendMode !== "normal") || clip.keyframes?.length) onlyIphone = false;
             } else onlyIphone = false;
           }

@@ -424,6 +424,13 @@ describe("switchCameraOps", () => {
   it("names the framing a camera was shown without", () => {
     const built = twoCameras();
     expect(leftOff(built, ["cam_host", 10, 20]).has).toEqual([]);
+    // Cut out, a camera was made to sit over another picture. Alone it would stand on black.
+    for (const use of ["cutout", "effects"] as const) {
+      const subjectMask = { mediaId: "mask", sourceStart: 0, use, invert: false, feather: 0, grow: 0 };
+      const { next, framing } = leftOff(applyOps(built, [{ op: "updateClip", clipId: onTrack(built, "mc_2").id, patch: { subjectMask } }]), ["cam_host", 10, 20]);
+      expect(program(next)[1]!.subjectMask).toEqual(use === "cutout" ? undefined : subjectMask);
+      expect(framing).toEqual(use === "cutout" ? [{ mediaId: "cam_host", framing: { subjectMask }, at: [10] }] : undefined);
+    }
     // In the camera's two clips on its angle, a corner picture, and a zoom that moves into a corner from 18 s to 22 s.
     const cut = applyOps(built, [{ op: "splitClip", clipId: onTrack(built, "mc_2").id, at: 15, newClipId: "later" }]);
     const corner = { scale: 0.25, x: 0.35, y: 0.35, cornerRadius: 0.05 }, zoom = { scale: 1.2 }, small = { scale: 0.3, x: 0.3 };
