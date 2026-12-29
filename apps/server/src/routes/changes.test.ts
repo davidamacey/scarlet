@@ -520,3 +520,78 @@ it("gives an unresolved todo marker saved alongside clip edits its own Needs rev
     expect.objectContaining({ id: "mk_sponsor_slot", resolved: true }),
   ]);
 });
+
+/**
+ * A camera recording kept as 0–10 s and 12–20 s, one word a second (#i at i.2–i.6 s), with a song beside it. The cut at
+ * 10 s on the timeline took out words #10 and #11.
+ */
+function cutInterview() {
+  const { ctx } = workspace;
+  ctx.repos.projects.putMedia(project.id, { id: "camera", name: "Interview", path: "camera.mp4", kind: "video", duration: 60, hasVideo: true, hasAudio: true }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "song", name: "Song", path: "song.wav", kind: "audio", duration: 60, hasAudio: true }, "ready");
+  const words = Array.from({ length: 20 }, (_, i) => ({ text: `w${i}`, start: i + 0.2, end: i + 0.6 }));
+  ctx.repos.transcripts.put({ id: "tr_camera", projectId: project.id, mediaId: "camera",
+    segments: [{ id: "s0", text: words.map(w => w.text).join(" "), start: 0.2, end: 19.6, words }] });
+  const base = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 10 }, { start: 12, end: 20 }]), { parent: null });
+  ctx.repos.projects.update(project.id, { head: base.version });
+  const [left, right] = base.tracks[0]!.clips;
+  return { base, left: left!.id, right: right!.id };
+}
+
+async function proposed(ops: unknown[], extra: Record<string, unknown> = {}) {
+  const res = await api("POST", `/projects/${project.id}/changes?summary=true`, { description: "Editor's edit", skipRender: true, ops, ...extra });
+  expect(res.status, await res.clone().text()).toBe(201);
+  const body = await res.json() as { change: Change; steps?: Record<string, unknown[]> };
+  const timeline = resolveTimeline(workspace.ctx, workspace.ctx.repos.projects.header(project.id)!, body.change.toVersion);
+  return { ...body, timeline, clips: timeline.tracks.flatMap(t => t.clips) };
+}
+
+it("takes a split join over HTTP as the agent's tool does, writing out the sound that leads the picture", async () => {
+  const { left, right } = cutInterview();
+  const { change, steps, timeline } = await proposed([{ op: "splitJoin", leftClipId: left, rightClipId: right, leads: 0.5 }], { reason: "Lead into the answer" });
+  expect(steps?.splitJoins).toEqual([expect.objectContaining({ at: 10, shift: -0.5, leftClipId: left, rightClipId: right })]);
+  const sound = timeline.tracks.find(t => t.kind === "audio" && t.clips.some(c => c.kind === "media" && c.splitEdit))!;
+  expect(sound.clips.find(c => c.kind === "media" && c.splitEdit)).toMatchObject({ timelineIn: 9.5, sourceIn: 11.5, splitEdit: { leads: 0.5 } });
+  // The picture cut stays where it was.
+  expect(timeline.tracks[0]!.clips.map(c => c.timelineIn)).toEqual([0, 10]);
+  expect(change.timelineEdits?.map(e => e.label)).toEqual(["J cut at 0:10"]);
+});
+
+it("dips music under the transcribed speech over HTTP, including music added in the same proposal", async () => {
+  cutInterview();
+  const { change, steps, clips } = await proposed([
+    { op: "addClip", trackId: "a1", clip: { id: "music", kind: "media", mediaId: "song", timelineIn: 0, sourceIn: 0, sourceOut: 18 } },
+    { op: "duckUnderSpeech", clipId: "music" },
+  ]);
+  expect(steps?.musicDips).toEqual([expect.objectContaining({ clipId: "music", under: "speech", depthDb: -18 })]);
+  const music = clips.find(c => c.id === "music")!;
+  expect(music.kind === "media" && music.volumeKeyframes?.length).toBeGreaterThan(0);
+
+  const ranged = await proposed([{ op: "duckUnderSpeech", clipId: "music", ranges: [[4, 5]], depthDb: -12 }], { fromVersion: change.toVersion });
+  expect(ranged.steps?.musicDips).toEqual([expect.objectContaining({ clipId: "music", under: "ranges", depthDb: -12 })]);
+});
+
+it("puts back and moves an applied cut over HTTP", async () => {
+  const { base } = cutInterview();
+  const adjusted = await proposed([{ op: "adjustCut", at: 10, deltaStart: 0.5 }]);
+  expect(adjusted.steps?.cutEdits).toEqual([expect.objectContaining({ op: "adjustCut", at: 10.5 })]);
+  expect(adjusted.timeline.tracks[0]!.clips.map(c => c.kind === "media" && [c.sourceIn, c.sourceOut])).toEqual([[0, 10.5], [12, 20]]);
+  const restored = await proposed([{ op: "restoreCut", at: 10.5 }], { fromVersion: adjusted.change.toVersion });
+  expect(restored.steps?.cutEdits).toEqual([expect.objectContaining({ op: "restoreCut", restored: true })]);
+  expect(restored.timeline.tracks[0]!.clips.map(c => c.kind === "media" && [c.sourceIn, c.sourceOut])).toEqual([[0, 20]]);
+  expect(base.tracks[0]!.clips).toHaveLength(2);
+});
+
+it("places a clip on the transcript word it names over HTTP instead of dropping atWord", async () => {
+  cutInterview();
+  // Word #14 is said at 14.2 s of the recording, which plays at 12.2 s after the cut.
+  const { steps, clips } = await proposed([{ op: "addClip", trackId: "a1", atWord: { mediaId: "camera", word: 14, offset: -0.2 },
+    clip: { id: "sting", kind: "media", mediaId: "song", timelineIn: 130, sourceIn: 0, sourceOut: 1 } }]);
+  expect(clips.find(c => c.id === "sting")?.timelineIn).toBeCloseTo(12, 6);
+  expect(steps?.atWords).toEqual([expect.objectContaining({ clipId: "sting", word: "w14", at: 12 })]);
+
+  const cut = await api("POST", `/projects/${project.id}/changes?summary=true`, { description: "Editor's edit", skipRender: true,
+    ops: [{ op: "addClip", trackId: "a1", atWord: { mediaId: "camera", word: 10 }, clip: { id: "lost", kind: "media", mediaId: "song", timelineIn: 0, sourceIn: 0, sourceOut: 1 } }] });
+  expect(cut.status).toBe(400);
+  expect((await cut.json()).error).toMatchObject({ code: "invalid_ops", message: expect.stringContaining("isn't heard there") });
+});

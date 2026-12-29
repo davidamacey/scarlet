@@ -14,20 +14,15 @@ import {
 import {
   applyOps,
   audioCrossfadeOps,
-  carriesAudio,
   clipsShownAt,
-  clock,
   defaultTransitionDuration,
   emptyTimeline,
-  expandCutEdits,
   introducedDoubledSound,
   LIMIT_SLACK,
   onFrame,
   pictureSyncOps,
-  expandSplitJoins,
   type CutEditPlaced,
   type SplitJoinPlaced,
-  type ProposedOp,
   stepPieces,
   timelineDuration,
   timelineToSource,
@@ -49,18 +44,19 @@ import { EDGES_IN_SOUND, type MediaSession, type SoundingEdge } from "./media-se
 import type { SessionErrorHelpers } from "./media-state.js";
 import type { FrameAdjustment, ProposePipeline } from "./propose-pipeline.js";
 import { InsetFraming, InsetPresenter, syncPictureOps } from "./sync-layout.js";
-import { sourceRangeToTimeline, sourceToTimeline, timelineWords } from "./timeline-perception.js";
+import { sourceRangeToTimeline, sourceToTimeline } from "./timeline-perception.js";
 import { framingChanges } from "./camera-motion.js";
 import { framingWords } from "./visual-cues.js";
-import { expandDips, type DipReport } from "./music-dips.js";
+import type { DipReport } from "./music-dips.js";
+import { cutEditReport, expandProposedSteps, speechOnTimeline, stepEdits } from "./proposed-steps.js";
 import { proposalGrades, videoSources } from "./grade-patch.js";
 import { DOUBLED_SOUND, doubledSoundText, FAST_RELEASE, fastReleases, IGNORED_VALUES, ignoredValues, introducedStretchedGraphics, layeredSoundFound, OPS_DOC, STRETCHED_GRAPHIC, stretchedGraphicText, timelineEffectDefaults, unreadOpFields, validateOps } from "./timeline-validation.js";
-import { atWordsReport, clipRanges, placeOnWords, type PlacedOnWord } from "./word-placement.js";
+import { atWordsReport, clipRanges, type PlacedOnWord } from "./word-placement.js";
 import { errorText, formatZodError, json, text, type ToolRegistrar } from "./tool-result.js";
 import type { SnappedEdge } from "./framing.js";
 import { computeFramingPlan, coversFirst, emptySideShiftNote, findEmptySideShifts, FramingSpecSchema, framingsThatHold } from "./framing-plan.js";
 import { saveAskedShot, SaveShotInput, shotReport, ShotUseInput, type LaidShot, type Shots } from "./shots.js";
-import { splitJoinEvidence, splitJoinLabel } from "./split-join.js";
+import { splitJoinEvidence } from "./split-join.js";
 import { transitionOps } from "./transition.js";
 import { registerMulticamTools } from "./multicam-tools.js";
 import { registerTimelineGenerateTools } from "./timeline-generate-tools.js";
@@ -205,16 +201,8 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
   );
 
   /** Where someone speaks on a timeline: the transcribed words of every recording but `except`, as the edit plays them. */
-  const speechOn = async (on: Timeline, except: ReadonlySet<string>, readProject: typeof getProject) => {
-    const { project } = await readProject();
-    const transcripts = new Map<string, TranscriptWord[]>();
-    for (const id of new Set(on.tracks.flatMap(t => t.clips.flatMap(c => c.kind === "media" && !except.has(c.mediaId) ? [c.mediaId] : [])))) {
-      if (!project.media.some(m => m.id === id && carriesAudio(m))) continue;
-      const words = await transcriptWords(id, false).catch(withoutOnce(`failed to read the words of ${id} on the timeline`, null));
-      if (words?.length) transcripts.set(id, words);
-    }
-    return timelineWords(on, transcripts).filter(w => w.end > w.start).map(w => ({ start: w.start, end: w.end }));
-  };
+  const speechOn = (readProject: typeof getProject) =>
+    speechOnTimeline(readProject, id => transcriptWords(id, false).catch(withoutOnce(`failed to read the words of ${id} on the timeline`, null)));
 
   tool(
     "timeline_propose",
@@ -375,59 +363,34 @@ ${OPS_DOC}`,
         const checked = validateOps(ops, { preserveEffects: !!batch });
         if (!checked.ok) return errorText(checked.error);
         unread = unreadOpFields(ops, checked.ops);
-        if (checked.ops.some(op => "atWord" in op && op.atWord)) {
-          const { project } = await readProject();
-          ({ ops: checked.ops, placed: onWords } = await placeOnWords(checked.ops, before ?? emptyTimeline(projectId),
-            { fps: project.settings.fps, media: project.media, sources: planSources }));
-        }
-        const expanded = await expandDips(checked.ops, before ?? emptyTimeline(projectId), (on, except) => speechOn(on, except, readProject), readProject);
-        dips = expanded.dips;
-        const v: { ops: ProposedOp[] } = { ops: expanded.ops };
-        if (before && v.ops.length && (range || (selectedRange(task?.context) && v.ops.every(o => o.op === "rippleDelete" && !o.trackIds)))) {
-          const { fps } = (await readProject()).project.settings;
-          // The range goes on the frames it was read off, as its removals do. An older engine turns away one that starts even a little before it.
-          body.range = cutScope(before, await cutAnchor(before), range && { start: onFrame(range.start, fps, LIMIT_SLACK), end: onFrame(range.end, fps, LIMIT_SLACK) });
-          const aligned = boundedRippleOps(v.ops as TimelineOp[], body.range, fps, timelineDuration(before), before);
-          const drift = rippleDrift();
-          for (const [i, op] of aligned.entries()) {
-            const asked = v.ops[i]!;
-            if (asked.op !== "rippleDelete") continue;
-            const movedBy = round3(drift.place(asked).start - asked.start);
-            drift.removed(asked, op);
-            if (Math.abs(op.start - asked.start) > 1e-6 || Math.abs(op.end - asked.end) > 1e-6)
-              frameChanges.push({ asked: [asked.start, asked.end], removed: [op.start, op.end], ...(movedBy && { movedBy }) });
-          }
-          v.ops = aligned;
-        } else v.ops = await ripplesOnFrames(v.ops, before, frameChanges, readProject);
-        const onFrames = v.ops;
-        // Expand restoreCut / adjustCut ops into synced multi-track TimelineOps before splitJoin expansion.
-        if (v.ops.some(o => o.op === "restoreCut" || o.op === "adjustCut")) {
-          if (!before) throw new Error("restoreCut and adjustCut need a timeline with the cut on it.");
-          const { project } = await readProject();
-          ({ ops: v.ops, edits: cutEdits } = expandCutEdits(before, project.media, project.settings.fps, v.ops));
-          if (!timelineEdits?.length && cutEdits.length === ops.length) {
-            body.timelineEdits = cutEdits.map(e => ({
-              label: e.restored ? `Restored cut at ${clock(e.at)}` : `Adjusted cut at ${clock(e.at)}`,
-              range: { start: round3(e.range.start), end: round3(e.range.end) },
-              reason,
-            }));
-          }
-        }
+        const expanded = await expandProposedSteps(checked.ops, before, emptyTimeline(projectId), {
+          getProject: readProject, words: planSources, speechOn: speechOn(readProject),
+          onFrames: async steps => {
+            if (!before || !steps.length || !(range || (selectedRange(task?.context) && steps.every(o => o.op === "rippleDelete" && !o.trackIds))))
+              return ripplesOnFrames(steps, before, frameChanges, readProject);
+            const { fps } = (await readProject()).project.settings;
+            // The range goes on the frames it was read off, as its removals do. An older engine turns away one that starts even a little before it.
+            body.range = cutScope(before, await cutAnchor(before), range && { start: onFrame(range.start, fps, LIMIT_SLACK), end: onFrame(range.end, fps, LIMIT_SLACK) });
+            const aligned = boundedRippleOps(steps as TimelineOp[], body.range, fps, timelineDuration(before), before);
+            const drift = rippleDrift();
+            for (const [i, op] of aligned.entries()) {
+              const asked = steps[i]!;
+              if (asked.op !== "rippleDelete") continue;
+              const movedBy = round3(drift.place(asked).start - asked.start);
+              drift.removed(asked, op);
+              if (Math.abs(op.start - asked.start) > 1e-6 || Math.abs(op.end - asked.end) > 1e-6)
+                frameChanges.push({ asked: [asked.start, asked.end], removed: [op.start, op.end], ...(movedBy && { movedBy }) });
+            }
+            return aligned;
+          },
+        });
+        ({ placed: onWords, dips, cutEdits, joins: splitJoins } = expanded);
+        const listed = timelineEdits?.length ? undefined : stepEdits(expanded, ops.length, reason);
+        if (listed) body.timelineEdits = listed;
         // An edit that names its clips has its range once they are laid.
-        const named = namesOnFrames(timelineEdits?.flatMap(edit => edit.range ? [{ ...edit, range: edit.range }] : []) ?? [], expanded.ops, onFrames, cutEdits);
+        const named = namesOnFrames(timelineEdits?.flatMap(edit => edit.range ? [{ ...edit, range: edit.range }] : []) ?? [], expanded.dipped, expanded.onFrames, cutEdits);
         edits = timelineEdits?.map(edit => edit.range ? named.shift()! : edit);
-        // A splitJoin step becomes the clip ops that move the sound, worked out where it falls among the others.
-        if (v.ops.some(o => o.op === "splitJoin")) {
-          if (!before) throw new Error("A splitJoin needs a timeline with the join on it.");
-          const { project } = await readProject();
-          ({ ops: v.ops, joins: splitJoins } = expandSplitJoins(before, project.media, project.settings.fps, v.ops, ops.flatMap((o, i) => o.op === "splitJoin" ? [i] : [])));
-          if (!timelineEdits?.length && splitJoins.length === ops.length) body.timelineEdits = splitJoins.map(j => ({
-            label: splitJoinLabel(j),
-            range: { start: Math.min(j.at, j.at + j.shift), end: Math.max(j.at, j.at + j.shift) },
-            reason,
-          }));
-        }
-        body.ops = v.ops as TimelineOp[];
+        body.ops = expanded.ops;
         // Dry-run against the pinned base before deriving the picture from the synchronized clips.
         const pieces = stepPieces(), placed = pieces.apply(before ?? emptyTimeline(projectId), body.ops);
         await checkClips(placed);
@@ -544,7 +507,7 @@ ${OPS_DOC}`,
         onWords.length ? `atWords: ${JSON.stringify(atWordsReport(onWords, final))}` : undefined,
         dips.length ? `musicDips: ${JSON.stringify(dips)}` : undefined,
         framingSnappedEdges.length ? `framingSnappedEdges: ${JSON.stringify(framingSnappedEdges)}` : undefined,
-        cutEdits.length ? `cutEdits: ${JSON.stringify(cutEdits.map(e => ({ op: e.op, at: round3(e.at), shift: round3(e.shift), ...(e.restored && { restored: true }), range: { start: round3(e.range.start), end: round3(e.range.end) } })))}` : undefined,
+        cutEdits.length ? `cutEdits: ${JSON.stringify(cutEdits.map(cutEditReport))}` : undefined,
         layered.length ? `layeredSound (copies of one moment playing together, louder than the edit started): ${JSON.stringify(layered)}` : undefined].filter((n): n is string => !!n);
       // Each split join as it will play: when each voice comes in and goes out, and the words it brings in or drops.
       if (includeEvidence && splitJoins.length) {

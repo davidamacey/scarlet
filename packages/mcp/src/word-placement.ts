@@ -15,7 +15,7 @@ import { round3 } from "./analysis.js";
 import { SETTLED_MARGIN, type DialoguePlanSources } from "./dialogue-cut-resolve.js";
 import { timelineWords } from "./timeline-perception.js";
 
-type WordSources = Pick<DialoguePlanSources, "words" | "sameWordsAsRead">;
+export type WordSources = Pick<DialoguePlanSources, "words" | "sameWordsAsRead">;
 type Placeable = Extract<ProposedOp, { op: "addClip" | "moveClip" }>;
 /** A clip placed on a word: which, and how long after it. */
 export interface PlacedOnWord { clipId: string; mediaId: string; word: TranscriptWord; offset: number }
