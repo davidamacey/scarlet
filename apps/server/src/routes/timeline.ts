@@ -23,6 +23,20 @@ import { recordExportFinished } from "../telemetry/events.js";
 export function timelineRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
 
+  /**
+   * The mix `?branch=` names, as the editor reads it: a timeline file is titled and named after it, since several mixes
+   * can share the version it is addressed by. Undefined where none is named or it reads the same as the version's own.
+   */
+  const exportedMix = (project: { id: string; branch?: string }, timeline: { name: string }, branch: string | undefined) => {
+    if (!branch) return undefined;
+    if (branch !== (project.branch ?? "main") &&
+        !ctx.db.prepare("SELECT 1 FROM cut_branches WHERE project_id = ? AND name = ?").get(project.id, branch)) throw notFound(`mix ${branch}`);
+    const name = branch === "main" ? "Main" : branch;
+    return name === timeline.name ? undefined : name;
+  };
+  const exportFileName = (project: { name: string }, mixName: string | undefined, version: string, extension: string) =>
+    `${[project.name, ...(mixName ? [mixName] : [])].map(part => part.replace(/[^a-zA-Z0-9-_]+/g, "_")).join("-")}-${version}.${extension}`;
+
   r.get("/projects/:id/timeline", (c) => {
     const id = c.req.param("id");
     const version = c.req.query("version");
@@ -336,13 +350,14 @@ export function timelineRoutes(ctx: Ctx) {
     requireProjectEditAttempt(ctx, requestAttempt(c.req.raw), c.req.param("id"));
     const project = requireProject(ctx, c.req.param("id"));
     const timeline = resolveTimeline(ctx, project, c.req.param("v"));
+    const mixName = exportedMix(project, timeline, c.req.query("branch"));
     // On another computer the host's file URLs are private and cannot locate footage. Use
     // relative filenames there, keeping absolute references for exports on the host.
     const names = c.req.header(PEER_HEADER) === "1" && handoffFileNames(project.media.map(m => peerFileName(m.path)));
     if (!names) await warmProjectGraphics(ctx, project.id, usedMedia(project, timeline));
     const otio = names
-      ? toOtio({ ...project, media: project.media.map((m, i) => ({ ...m, path: names[i]! })) }, timeline)
-      : toOtio(project, timeline, { mediaRoot: ctx.paths.media(project.id) });
+      ? toOtio({ ...project, media: project.media.map((m, i) => ({ ...m, path: names[i]! })) }, timeline, { mixName })
+      : toOtio(project, timeline, { mediaRoot: ctx.paths.media(project.id), mixName });
     recordExportFinished(ctx, "otio");
     logActivity(ctx, {
       projectId: project.id,
@@ -351,11 +366,10 @@ export function timelineRoutes(ctx: Ctx) {
       summary: `${c.var.user.name} exported timeline (.otio)`,
       data: { format: "otio", version: timeline.version, duration: timelineDuration(timeline) },
     });
-    const safeName = project.name.replace(/[^a-zA-Z0-9-_]+/g, "_");
     return new Response(JSON.stringify(otio, null, 2), {
       headers: {
         "Content-Type": "application/json",
-        "Content-Disposition": `attachment; filename="${safeName}-${timeline.version}.otio"`,
+        "Content-Disposition": `attachment; filename="${exportFileName(project, mixName, timeline.version, "otio")}"`,
       },
     });
   });
@@ -402,9 +416,10 @@ export function timelineRoutes(ctx: Ctx) {
     const body = await jsonBody(c, HandoffRequest);
     const project = requireProject(ctx, c.req.param("id"));
     const timeline = resolveTimeline(ctx, project, c.req.param("v"));
+    const mixName = exportedMix(project, timeline, c.req.query("branch"));
     keepGraphicsReady(ctx, project.id);
     const signal = AbortSignal.any([c.req.raw.signal, ctx.shutdown]);
-    const result = await buildHandoff(ctx, project, timeline, body.folder, signal, body.includeProcessedAudio);
+    const result = await buildHandoff(ctx, project, timeline, body.folder, signal, body.includeProcessedAudio, mixName);
     recordExportFinished(ctx, "handoff");
     logActivity(ctx, {
       projectId: project.id,

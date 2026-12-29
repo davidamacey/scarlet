@@ -45,10 +45,10 @@
  *   GET    /projects/:id/versions                        → { versions: VersionSummary[] }
  *   GET    /projects/:id/versions/:a/diff/:b             → { diff: TimelineDiff, description: string[] }
  *   POST   /projects/:id/versions/:v/checkout            → { project }        (set head to a past version; records a change)
- *   GET    /projects/:id/versions/:v/export.otio         → application/json (OTIO)
+ *   GET    /projects/:id/versions/:v/export.otio         → application/json (OTIO); ?branch names the mix it is titled for
  *   GET    /projects/:id/versions/:v/export.srt          → application/x-subrip (SubRip); ?trackId&start&end
  *   GET    /projects/:id/versions/:v/export.vtt          → text/vtt (WebVTT); ?trackId&start&end
- *   POST   /projects/:id/versions/:v/handoff { folder, includeProcessedAudio? }  → HandoffResponse (the folder for finishing the edit in another app)
+ *   POST   /projects/:id/versions/:v/handoff { folder, includeProcessedAudio? }  → HandoffResponse (the folder for finishing the edit in another app); ?branch
  *
  *  Changes (the review loop)
  *   POST   /projects/:id/changes    ProposeChangeRequest → { change: Change, timeline: Timeline }

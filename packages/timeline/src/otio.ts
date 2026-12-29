@@ -47,6 +47,8 @@ export interface OtioExportOptions {
    * count source times from. Without it the timeline links to Scarlet's library and counts from zero.
    */
   sources?: Map<string, HandoffSource>;
+  /** The mix it is exported for, which titles it in place of the timeline's own name: mixes can share a version. */
+  mixName?: string;
 }
 
 export function toOtio(project: Project, timeline: Timeline, opts: OtioExportOptions = {}): unknown {
@@ -109,7 +111,7 @@ export function toOtio(project: Project, timeline: Timeline, opts: OtioExportOpt
 
   return {
     OTIO_SCHEMA: "Timeline.1",
-    name: `${project.name} — ${timeline.name}`,
+    name: `${project.name} — ${opts.mixName ?? timeline.name}`,
     global_start_time: rt(0, rate),
     metadata: {
       scarlet: {

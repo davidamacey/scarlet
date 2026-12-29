@@ -383,6 +383,14 @@ describe("a query", () => {
     expect(await paths(c => c.waveform("m1", 0, 10, 200, true, true))).toEqual(["/media/m1/waveform?from=0&to=10&points=200&cachedOnly=1&speechActivity=1"]);
   });
 
+  it("names the mix a timeline file is exported for, where one is given", async () => {
+    const { client } = engine();
+    expect(client.otioUrl("p1", "v3")).toBe("http://127.0.0.1:4000/api/projects/p1/versions/v3/export.otio?token=secret");
+    expect(client.otioUrl("p1", "v3", "9:16")).toBe("http://127.0.0.1:4000/api/projects/p1/versions/v3/export.otio?token=secret&branch=9%3A16");
+    expect(await paths(c => c.handoff("p1", "v3", "/tmp/out"))).toEqual(["/projects/p1/versions/v3/handoff"]);
+    expect(await paths(c => c.handoff("p1", "v3", "/tmp/out", false, undefined, "9:16"))).toEqual(["/projects/p1/versions/v3/handoff?branch=9%3A16"]);
+  });
+
   it("encodes a version it puts in the path or the query", async () => {
     expect(await paths(c => c.timeline("p1"))).toEqual(["/projects/p1/timeline?version=head"]);
     expect(await paths(c => c.timeline("p1", "v&x=1"))).toEqual(["/projects/p1/timeline?version=v%26x%3D1"]);

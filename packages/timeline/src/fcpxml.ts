@@ -86,6 +86,8 @@ function formatName(r: ExactRate | undefined, width?: number, height?: number): 
 export interface FcpxmlOptions {
   /** A still for each solid colour the timeline uses, keyed by the colour as written in the cut list. */
   colorStills?: Map<string, HandoffSource>;
+  /** The mix it is exported for, which titles it in place of the timeline's own name: mixes can share a version. */
+  mixName?: string;
 }
 
 type Layer = { clips: Clip[]; kind: "video" | "audio"; muted: boolean; hidden: boolean; name: string };
@@ -371,7 +373,7 @@ export function toFcpxml(project: Project, timeline: Timeline, sources: Map<stri
   }, [el("spine", {}, spineNodes)]);
   const doc = el("fcpxml", { version: "1.10" }, [
     resources,
-    el("library", {}, [el("event", { name: project.name }, [el("project", { name: `${project.name} — ${timeline.name}` }, [sequence])])]),
+    el("library", {}, [el("event", { name: project.name }, [el("project", { name: `${project.name} — ${opts.mixName ?? timeline.name}` }, [sequence])])]),
   ]);
   return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n\n${doc.render()}\n`;
 }
