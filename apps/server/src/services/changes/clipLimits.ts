@@ -1,4 +1,5 @@
-import { clipDuration, type MediaAsset, type MediaClip, type Timeline, type TimelineOp } from "@scarlet/timeline";
+import { effectKind } from "@scarlet/render";
+import { clipDuration, type Effect, type MediaAsset, type MediaClip, type Timeline, type TimelineOp } from "@scarlet/timeline";
 import { badRequest } from "../../errors.js";
 
 /** The most a clip's volume may raise its sound: +24 dB, as far as a volume keyframe may (`VolumeKeyframe.db`). */
@@ -9,6 +10,9 @@ type Asset = Pick<MediaAsset, "kind" | "duration">;
 type Fade = "audioFadeIn" | "audioFadeOut" | "videoFadeIn" | "videoFadeOut";
 
 const mediaClips = (tl: Timeline) => tl.tracks.flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media"));
+/** Every effect list of a timeline: its master sound, each track's and each media clip's. */
+const effectLists = (tl: Timeline): Effect[][] => [tl.audioEffects ?? [], ...tl.tracks.flatMap(t => [t.effects ?? [],
+  ...t.clips.flatMap(c => c.kind === "media" ? [c.effects] : [])])];
 const changed = <K extends keyof MediaClip>(clip: MediaClip, was: MediaClip | undefined, keys: readonly K[]) =>
   !was || keys.some(k => JSON.stringify(clip[k]) !== JSON.stringify(was[k]));
 
@@ -19,7 +23,9 @@ const changed = <K extends keyof MediaClip>(clip: MediaClip, was: MediaClip | un
  * - a source range that is empty, or that runs more than a frame past the end of its recording (an image, a graphic
  *   and a held frame have no end);
  * - a volume above +24 dB;
- * - fades in and out that together outlast the clip.
+ * - fades in and out that together outlast the clip;
+ * - an effect Scarlet doesn't have, which the render would skip without a word (one the base version already holds
+ *   is let be).
  *
  * Gain and fades count as set where an op adds the clip or patches them (`ops`), or, for a whole timeline, where a clip
  * is new or has them raised. A split or a removal carries a clip's fades onto a shorter piece, and isn't refused for it.
@@ -69,5 +75,10 @@ export function assertClipLimits(next: Timeline, base: Timeline, asset: (mediaId
           { clipId: clip.id, duration: length, [fadeIn]: clip[fadeIn], [fadeOut]: clip[fadeOut] });
       }
     }
+  }
+  const had = new Set(effectLists(base).flat().map(e => e.type));
+  const unknown = [...new Set(effectLists(next).flat().map(e => e.type))].filter(type => !had.has(type) && !effectKind(type));
+  if (unknown.length) {
+    throw badRequest("unknown_effect", `Scarlet has no effect ${unknown.map(t => `"${t}"`).join(", ")}, so it would do nothing.`, { types: unknown });
   }
 }

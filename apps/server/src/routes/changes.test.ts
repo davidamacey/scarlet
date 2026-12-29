@@ -571,3 +571,10 @@ it("refuses a clip turned up past +24 dB or given fades that outlast it", async 
   expect((await api("POST", `/projects/${project.id}/changes?summary=true`, { description: "Split", skipRender: true, fromVersion: faded.change.toVersion,
     ops: [{ op: "splitClip", clipId: right, at: 11 }, { op: "splitClip", clipId: right, at: 10.5 }] })).status).toBe(201);
 });
+
+it("refuses an effect Scarlet doesn't have, which would be skipped without a word", async () => {
+  const { right } = cutInterview();
+  expect(await refusal([{ op: "updateClip", clipId: right, patch: { effects: [{ type: "notARealEffect", params: { amount: 1 } }] } }])).toBe("unknown_effect");
+  expect(await refusal([{ op: "setTimeline", patch: { audioEffects: [{ type: "reverbish" }] } }])).toBe("unknown_effect");
+  expect(await refusal([{ op: "updateClip", clipId: right, patch: { effects: [{ type: "blur", params: { sigma: 4 } }] } }])).toBe(201);
+});
