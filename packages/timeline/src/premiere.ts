@@ -131,7 +131,8 @@ function audioLevels(clip: MediaClip, cut: Cut) {
 }
 
 export function toPremiereXml(project: Project, timeline: Timeline, sources: Map<string, HandoffSource>,
-  colorStills = new Map<string, HandoffSource>(), freezes = new Map<string, HandoffSource>(), processed?: HandoffSource): string {
+  colorStills = new Map<string, HandoffSource>(), freezes = new Map<string, HandoffSource>(), processed?: HandoffSource,
+  mixName?: string): string {
   const { width, height, fps, sampleRate } = project.settings;
   const rate = exactRate(fps).rate;
   const assets = new Map(project.media.map(asset => [asset.id, asset]));
@@ -257,7 +258,7 @@ export function toPremiereXml(project: Project, timeline: Timeline, sources: Map
     `<in>${frames(mark.time, rate)}</in><out>${mark.end === undefined ? -1 : frames(mark.end, rate)}</out></marker>`).join("");
   const exploded = audio.some((_, i) => stereoAt(audio, i));
   return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n<xmeml version="5"><sequence id="sequence-1"${exploded ? ' explodedTracks="true"' : ""}>` +
-    `<name>${xml(project.name)} — ${xml(timeline.name)}</name><duration>${Math.max(1, frames(timelineDuration(timeline), rate))}</duration>${rateXml(rate)}` +
+    `<name>${xml(project.name)} — ${xml(mixName ?? timeline.name)}</name><duration>${Math.max(1, frames(timelineDuration(timeline), rate))}</duration>${rateXml(rate)}` +
     `<media><video><format>${raster(width, height, rate)}</format>${tracks(video)}</video>` +
     `<audio><numOutputChannels>2</numOutputChannels><format>${sound(sampleRate)}</format>${tracks(audio)}</audio></media>${markers}</sequence></xmeml>\n`;
 }

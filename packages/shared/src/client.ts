@@ -515,8 +515,9 @@ export class ScarletClient extends ClientTransport {
   checkout(projectId: string, version: string) {
     return this.post<{ project: Project }>(`/projects/${projectId}/versions/${version}/checkout`);
   }
-  otioUrl(projectId: string, version: string) {
-    return this.fileUrl(`/projects/${projectId}/versions/${version}/export.otio`);
+  /** `branch`: the mix it is exported for, which titles and names the file. Mixes can share a version. */
+  otioUrl(projectId: string, version: string, branch?: string) {
+    return this.fileUrl(`/projects/${projectId}/versions/${version}/export.otio`, { branch });
   }
   srtUrl(projectId: string, version: string, opts?: { trackId?: string; start?: number; end?: number }) {
     return this.captionUrl(projectId, version, "srt", opts);
@@ -1268,8 +1269,9 @@ export class ScarletClient extends ClientTransport {
     return this.post<{ project: Project }>(`/projects/${projectId}/restore`);
   }
   /** What the folder for finishing the edit in another app holds, linked as it will sit at `folder`. */
-  handoff(projectId: string, version: string, folder: string, includeProcessedAudio?: boolean, signal?: AbortSignal) {
-    return this.request<HandoffResponse>("POST", `/projects/${apiPathId(projectId)}/versions/${apiPathId(version)}/handoff`,
+  /** `branch`: the mix it is exported for, which titles the timeline files. */
+  handoff(projectId: string, version: string, folder: string, includeProcessedAudio?: boolean, signal?: AbortSignal, branch?: string) {
+    return this.request<HandoffResponse>("POST", withQuery(`/projects/${apiPathId(projectId)}/versions/${apiPathId(version)}/handoff`, { branch }),
       { folder, ...(includeProcessedAudio && { includeProcessedAudio }) }, { signal });
   }
 
