@@ -51,7 +51,7 @@
  *   POST   /projects/:id/versions/:v/handoff { folder, includeProcessedAudio? }  → HandoffResponse (the folder for finishing the edit in another app)
  *
  *  Changes (the review loop)
- *   POST   /projects/:id/changes    ProposeChangeRequest → { change: Change, timeline: Timeline }
+ *   POST   /projects/:id/changes    ProposeChangeInput → { change: Change, timeline: Timeline, steps? }   (ops may be ProposedOp steps, written out first; `steps` reports what they placed)
  *   GET    /projects/:id/changes?state=                  → { changes: Change[] }
  *   GET    /changes/:changeId                            → { change: Change, diff: TimelineDiff }
  *   POST   /changes/:changeId/approve  { spots? }         → ApproveResponse   (merges into the cut: as-is, re-applied onto a moved cut, or only the chosen spots; overlapping edits are sent back to the agent)

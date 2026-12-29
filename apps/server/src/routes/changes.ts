@@ -1,12 +1,13 @@
 import { appliedReviewChange, CutAssessment, type Change } from "@scarlet/timeline";
+import { stepsReport } from "@scarlet/mcp/proposed-steps";
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { namedTimelineEdits, ApproveRequest, FlagEditRequest, KeepEditsRequest, UnkeepEditsRequest, CutChoicesRequest, ChangeState, DialogueCutsRequest, ProposeChangeRequest, ReviseRequest, StagedCutRevision } from "@scarlet/shared";
+import { namedTimelineEdits, ApproveRequest, FlagEditRequest, KeepEditsRequest, UnkeepEditsRequest, CutChoicesRequest, ChangeState, DialogueCutsRequest, ProposeChangeInput, ReviseRequest, StagedCutRevision } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import { PEER_HEADER } from "../devices/origin.js";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
-import { approveChange, refreshEmptyLeftOut, changeDiff, flagEdit, keepEdits, keptEdits, unkeepEdits, saveCutAssessments, saveCutChoices, prepareCutReview, proposeChange, scheduleSpotCheck, submitDialogueCuts, rejectChange, reopenChange, reviseChange, reviseStagedCut, withCallSources, withSpotCapability } from "../services/changes.js";
+import { approveChange, refreshEmptyLeftOut, changeDiff, flagEdit, keepEdits, keptEdits, unkeepEdits, saveCutAssessments, saveCutChoices, prepareCutReview, proposeChange, scheduleSpotCheck, submitDialogueCuts, rejectChange, reopenChange, reviseChange, reviseStagedCut, withCallSources, withSpotCapability, writeOutSteps } from "../services/changes.js";
 import { jsonBody, requireProjectHeader, requireScoped, TIMELINE_JSON_BYTES } from "./util.js";
 import { requestAttempt, requireProjectEditAttempt } from "../services/taskAttempt.js";
 import { startDecisionCheck } from "../services/learnings.js";
@@ -33,20 +34,22 @@ export function changeRoutes(ctx: Ctx) {
   });
 
   r.post("/projects/:id/changes", async (c) => {
-    const body = await jsonBody(c, ProposeChangeRequest, TIMELINE_JSON_BYTES);
+    const input = await jsonBody(c, ProposeChangeInput, TIMELINE_JSON_BYTES);
     const attempt = requestAttempt(c.req.raw), projectId = c.req.param("id");
-    const saver = body.taskId ?? attempt?.taskId;
+    const saver = input.taskId ?? attempt?.taskId;
+    const { body, steps } = await writeOutSteps(ctx, projectId, input, saver);
     // A hand-off's save is its request's (Task models): the request owns the change, and the change says who made it.
     const result = saveAsRequest(ctx, saver, owner => proposeChange(ctx, c.var.user, projectId, { ...body, taskId: owner },
       () => requireProjectEditAttempt(ctx, attempt, projectId, saver)));
+    const placed = steps && { steps: stepsReport(steps, result.timeline) };
     if (c.req.query("summary") === "true") {
       const viewed = appliedReviewChange(result.change);
       const { id, state, description, reason, fromVersion, toVersion, ranges, timelineEdits, reviewGroup } = viewed;
       return c.json({ change: { id, state, description, reason, fromVersion, toVersion, ranges, timelineEdits, reviewGroup }, duration: result.duration, diffDescription: result.diffDescription,
-        ...(result.onWholeFrames && { onWholeFrames: result.onWholeFrames }), ...(result.notApplied && { notApplied: result.notApplied }) }, 201);
+        ...(result.onWholeFrames && { onWholeFrames: result.onWholeFrames }), ...(result.notApplied && { notApplied: result.notApplied }), ...placed }, 201);
     }
     // The proposal is saved by now, so a failed check must not read as a failed proposal.
-    return c.json({ ...result, change: await withSpots(result.change, result.change.state === "ready") }, 201);
+    return c.json({ ...result, change: await withSpots(result.change, result.change.state === "ready"), ...placed }, 201);
   });
 
   // A run flags an applied edit it doubts, its own or another request's, for the editor to look at.

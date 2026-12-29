@@ -157,6 +157,18 @@ it("disables speculative background prep with --no-background-prep or SCARLET_BA
   })), { timeout: 10_000 });
 });
 
+it("seeds a compiled engine's skills from its bundled set, not from a skills folder three levels above its binary", async ({ onTestFinished }) => {
+  const createApp = vi.fn(() => { throw new Error("no further"); });
+  vi.doMock("./app.js", () => ({ createApp }));
+  vi.doMock("node:sea", () => ({ isSea: () => true }));
+  onTestFinished(() => { vi.doUnmock("./app.js"); vi.doUnmock("node:sea"); });
+  delete process.env.SCARLET_SKILLS_SEED;
+  delete process.env.SCARLET_SAMPLE_DIR;
+  await engine("serve", "--solo", "--data", directory);
+  await vi.waitFor(() => expect(createApp).toHaveBeenCalledWith(expect.objectContaining({ skillsSeedDir: undefined, sampleDir: undefined })), { timeout: 10_000 });
+  await vi.waitFor(() => expect(exits).toHaveLength(1), { timeout: 10_000 });
+});
+
 it("signals permanent library damage separately so the desktop can stop restarting", async () => {
   // Damage an existing private library. Windows refuses to take ownership of a shared
   // folder containing an unrecognizable database before SQLite can check it.

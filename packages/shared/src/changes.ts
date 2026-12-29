@@ -8,6 +8,7 @@ import {
   Id,
   Note,
   Project,
+  ProposedOp,
   Seconds,
   TimelineOp,
   TimeRange,
@@ -72,6 +73,14 @@ export const ProposeChangeRequest = z.object({
   withdraws: z.array(Id).max(20).optional(),
 });
 export type ProposeChangeRequest = z.infer<typeof ProposeChangeRequest>;
+
+/**
+ * A proposal as it is sent to the engine. Its ops may also be the steps Scarlet writes out into stored ops before the
+ * change is checked (`ProposedOp`: a clip placed on a word, a dip under speech, a cut put back or moved, a split join),
+ * so the editor's own buttons send what the agent sends.
+ */
+export const ProposeChangeInput = ProposeChangeRequest.extend({ ops: z.array(ProposedOp).optional() });
+export type ProposeChangeInput = z.infer<typeof ProposeChangeInput>;
 
 export const DialogueCutKind = z.enum(["pause", "filler", "retake", "coaching"]);
 export type DialogueCutKind = z.infer<typeof DialogueCutKind>;

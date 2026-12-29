@@ -17,6 +17,7 @@ export { flagEdit, keepEdits, keptEdits, openFlagsOf, unkeepEdits } from "./chan
 export { foldStrandedPasses, recordLeftOutFootage, refreshEmptyLeftOut, retireLeftoverPasses, retireStaleSaves } from "./changes/leftOutAndRepairs.js";
 export { approveChange, reconcileRenderingChanges, rejectChange, reopenChange, unapproveChange, wireChangeRenderCompletion } from "./changes/lifecycle.js";
 export { proposeChange } from "./changes/propose.js";
+export { writeOutSteps } from "./changes/proposedSteps.js";
 export { scheduleSpotCheck, withSpotCapability } from "./changes/spotChecks.js";
 export { callSentBack, passToRevise } from "./changes/stagedCutLineage.js";
 export { reviseStagedCut } from "./changes/stagedCutRevision.js";
