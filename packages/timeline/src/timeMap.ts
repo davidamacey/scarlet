@@ -113,6 +113,31 @@ export function sameTracks(a: Timeline, b: Timeline): boolean {
   return sameJson(a.tracks, b.tracks);
 }
 
+/**
+ * Every clip is where it was and plays the same footage the same way, on the same tracks, and the same sounds are
+ * heard (a picture keeps time with a sound of its recording that plays, `pictureSyncOffsets`). Only how things look or
+ * sound changed, so each time on one version is that time on the other: no source mapping is needed.
+ */
+export function samePlacement(a: Timeline, b: Timeline): boolean {
+  if (a.tracks.length !== b.tracks.length) return false;
+  for (let i = 0; i < a.tracks.length; i++) {
+    const x = a.tracks[i]!, y = b.tracks[i]!;
+    if (x.id !== y.id || x.kind !== y.kind || x.muted !== y.muted || x.clips.length !== y.clips.length) return false;
+    for (let j = 0; j < x.clips.length; j++) {
+      const c = x.clips[j]!, d = y.clips[j]!;
+      if (c.id !== d.id || c.kind !== d.kind || c.enabled !== d.enabled || c.timelineIn !== d.timelineIn) return false;
+      if (c.kind !== "media" || d.kind !== "media") {
+        if (c.kind !== "media" && d.kind !== "media" && c.timelineOut !== d.timelineOut) return false;
+        continue;
+      }
+      if (c.mediaId !== d.mediaId || c.sourceIn !== d.sourceIn || c.sourceOut !== d.sourceOut || c.speed !== d.speed
+        || !!c.reverse !== !!d.reverse || !!c.freezeFrame !== !!d.freezeFrame || (c.volume > 0) !== (d.volume > 0)
+        || !sameJson(c.speedKeyframes ?? [], d.speedKeyframes ?? [])) return false;
+    }
+  }
+  return true;
+}
+
 export type TimeMap = (t: number, side?: "left" | "right") => number | null;
 
 /**

@@ -4,7 +4,7 @@ import type { CaptionClip, Clip, MediaClip, Timeline, Track } from "./timelineSc
 import { clipEnd, pictureOrder, JOIN_SLACK, meets, sourceAt, timelineDuration } from "./time.js";
 import { intervalCandidates } from "./intervals.js";
 import { stableStringify } from "./ids.js";
-import { REBASE_EPS, roundedTime, sameFrame, sameTracks, sourceTimeMap, type TimeMap } from "./timeMap.js";
+import { REBASE_EPS, roundedTime, sameFrame, samePlacement, sameTracks, sourceTimeMap, type TimeMap } from "./timeMap.js";
 import { asHeard } from "./trackMix.js";
 
 function indexTracks(tl: Timeline) {
@@ -199,8 +199,11 @@ export function changedSpots(before: Timeline, after: Timeline, opts: { gap?: nu
     && stableStringify(before.audioEffects ?? []) === stableStringify(after.audioEffects ?? []);
   if (identicalTracks && sameCanvas) return [];
   const identity: TimeMap = t => t;
-  const toBefore = identicalTracks || opts.fixedClock ? identity : sourceTimeMap(after, before, fps);
-  const toAfter = identicalTracks || opts.fixedClock ? identity : sourceTimeMap(before, after, fps);
+  // A change to how clips look or sound leaves every clip where it was: the source search (which grows with the
+  // clips that share a recording) has nothing to find.
+  const sameClock = identicalTracks || opts.fixedClock || samePlacement(before, after);
+  const toBefore = sameClock ? identity : sourceTimeMap(after, before, fps);
+  const toAfter = sameClock ? identity : sourceTimeMap(before, after, fps);
   // Solo, level and pan change what is heard as the renderer hears them (`asHeard`).
   const tracksBefore = indexedLayers(asHeard(before));
   const tracksAfter = indexedLayers(asHeard(after));
