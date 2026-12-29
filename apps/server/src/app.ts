@@ -17,6 +17,7 @@ import { logStateChanges } from "./eventLog.js";
 import { FfmpegError } from "./render/ffmpeg.js";
 import { deviceRoutes } from "./routes/devices.js";
 import { authRoutes } from "./routes/auth.js";
+import { goneSinceAsked } from "./routes/util.js";
 import { changeRoutes } from "./routes/changes.js";
 import { hostRoutes } from "./routes/hosts.js";
 import { inspectionRoutes } from "./routes/inspection.js";
@@ -313,6 +314,9 @@ export function createApp(options: ServerOptions): ScarletApp {
     const cancelled = err.name === "AbortError" || (err as NodeJS.ErrnoException).code === "ECONNRESET" || err.message === "aborted"
       || err instanceof FfmpegError && err.message.endsWith(" cancelled");
     if (cancelled && (c.req.raw.signal?.aborted || ctx.shutdown.aborted)) return new Response(null, { status: ctx.shutdown.aborted ? 503 : 499 });
+    // Work stopped because its project went to the trash is no fault either.
+    const gone = cancelled ? goneSinceAsked(ctx, c.req.path) : undefined;
+    if (gone) return c.json({ error: { code: gone.code, message: gone.message } }, gone.status as ContentfulStatusCode);
     if (isOutOfDiskError(err)) {
       const diskErr = outOfDiskError();
       ctx.log(`[error] ${c.req.method} ${c.req.path}: out of disk space (${clip(err.message, 200)})`);

@@ -79,6 +79,22 @@ export function requireProjectHeader(ctx: Ctx, projectId: string): Omit<Project,
   return project;
 }
 
+/**
+ * The 404 for a request whose project went to the trash while it was being answered: what the same request gets from
+ * now on. Undefined while the project or recording its path names is still there.
+ */
+export function goneSinceAsked(ctx: Ctx, path: string): HttpError | undefined {
+  const [, kind, id] = /^\/api\/(projects|media)\/([^/]+)\//.exec(path) ?? [];
+  if (!id) return;
+  try {
+    if (kind === "media") requireMedia(ctx, id);
+    else requireProjectHeader(ctx, id);
+  } catch (error) {
+    if (error instanceof HttpError) return error;
+    throw error;
+  }
+}
+
 /** Load a row by id (and optional project ownership), throwing 404 with `<label> <id>` when missing. */
 export function requireScoped<T extends object>(
   repo: { get(id: string): T | null | undefined },

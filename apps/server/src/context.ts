@@ -358,7 +358,7 @@ export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
     pending,
     shutdown: shutdown.signal,
     projectSignal(id) {
-      if (!repos.projects.header(id)) return AbortSignal.abort(new Error("Project is in Trash."));
+      if (!repos.projects.header(id)) return AbortSignal.abort(new DOMException("Project is in Trash.", "AbortError"));
       return workerSignal(projectWorkScopes, id);
     },
     mediaSignal(id) {
