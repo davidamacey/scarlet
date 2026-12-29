@@ -64,6 +64,7 @@ import {
   waveformFromCache,
   wrapText,
 } from "./index.js";
+import { cudaFailedOn, forgetCudaFormats } from "./cudaDecode.js";
 
 /** Stands in for an FFmpeg built without libfreetype: real FFmpeg on PATH, without drawtext, which it refuses as such a build does. */
 async function ffmpegWithoutText(dir: string): Promise<string> {
@@ -998,6 +999,44 @@ describe("render", () => {
     }
   });
 
+  it("downscales a colour-graded preview layer on the GPU before its colours, as the CPU does", async () => {
+    const { project, timeline } = fixture();
+    Object.assign(project.media[0]!, { hasAlpha: false, originalPlaybackType: 'video/mp4; codecs="avc1,mp4a.40.2"' });
+    const graded = timeline.tracks[0]!.clips[1] as MediaClip;
+    graded.effects = [{ type: "saturation", params: { value: 1.3 }, enabled: true }];
+    // At least half the picture goes before the colours are changed, on the GPU here and on the CPU (`shrinksPicture`).
+    for (const [height, onGpu] of [[90, true], [144, false]] as const) {
+      const graph = await buildFilterGraph(project, timeline, { start: 3, end: 4 },
+        { mediaRoot: dir, width: height * 16 / 9, height, decoder: "cuda" });
+      try {
+        expect(graph.graph.includes("scale_cuda=")).toBe(onGpu);
+        expect(graph.graph.includes("eq=saturation=1.3")).toBe(true);
+        if (onGpu) expect(graph.graph.indexOf("hwdownload")).toBeLessThan(graph.graph.indexOf("eq=saturation"));
+      } finally { await graph.cleanup(); }
+    }
+  });
+
+  it("decodes a preview layer the GPU can't also downscale on the GPU, back in memory as on a Mac", async () => {
+    const { project, timeline } = fixture();
+    Object.assign(project.media[0]!, { hasAlpha: false, originalPlaybackType: 'video/mp4; codecs="avc1,mp4a.40.2"' });
+    // An effect that isn't only colour: the layer is filtered at its own size, after NVDEC decoded it.
+    const graph = await buildFilterGraph(project, timeline, { start: 3, end: 4 }, { mediaRoot: dir, width: 160, height: 90, decoder: "cuda" });
+    try {
+      expect(graph.graph.includes("scale_cuda=")).toBe(false);
+      const at = graph.args.indexOf("-hwaccel");
+      expect(graph.args[at + 1]).toBe("cuda");
+      expect(graph.args.includes("-hwaccel_output_format")).toBe(false);
+    } finally { await graph.cleanup(); }
+    // A format CUDA failed on goes to the CPU.
+    const probe = await probeMedia(src);
+    cudaFailedOn(probe, new Error("Impossible to convert between the formats"));
+    try {
+      const cpu = await buildFilterGraph(project, timeline, { start: 3, end: 4 }, { mediaRoot: dir, width: 160, height: 90, decoder: "cuda" });
+      try { expect(cpu.args.includes("-hwaccel")).toBe(false); }
+      finally { await cpu.cleanup(); }
+    } finally { forgetCudaFormats(); }
+  });
+
   it("keeps a clip stored sideways off the GPU downscale, which would not turn it", async () => {
     const { project, timeline } = fixture();
     // A phone's portrait video: the same landscape stream, with a note to show it turned.
@@ -1008,6 +1047,8 @@ describe("render", () => {
     try {
       expect(graph.graph.includes("scale_cuda=")).toBe(false);
       expect(graph.args.includes("-hwaccel_output_format")).toBe(false);
+      // Its frames come back to memory, where FFmpeg turns them, so NVDEC still decodes it.
+      expect(graph.args[graph.args.indexOf("-hwaccel") + 1]).toBe("cuda");
     } finally { await graph.cleanup(); }
   });
 

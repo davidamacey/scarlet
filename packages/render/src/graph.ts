@@ -97,7 +97,7 @@ import {
   type AnimatedTransform,
   type Placement,
 } from "./graphTransform.js";
-import { CUDA_FRAMES_INPUT, KEPT_GRAPH_INPUT, knownSize, PRORES_INPUT, takesAnySize, TILES_INPUT, VIDEOTOOLBOX_INPUT, webmAlphaInput } from "./mediaInput.js";
+import { CUDA_FRAMES_INPUT, CUDA_INPUT, KEPT_GRAPH_INPUT, knownSize, PRORES_INPUT, takesAnySize, TILES_INPUT, VIDEOTOOLBOX_INPUT, webmAlphaInput } from "./mediaInput.js";
 import { isPlatformDecoder, platformDecodeArgs, type PlatformDecoder } from "./platformDecode.js";
 import { cudaDecodes, hasIndexedAvc, hasIndexedClock, hasPalette, isQuickTimeAvc, isStillAsset, parseRate, photoTiles, probeMedia, sampleAspectRatio, storedAsShown, unnamedMatrix, verifiedQuickTimeIndex, type ProbeResult } from "./probe.js";
 import { sphericalLayerFilters } from "./spherical.js";
@@ -1154,6 +1154,11 @@ async function writeFilterGraph(
     const probe = await verifiedProbe(asset);
     return !!probe && storedAsShown(probe) && cudaDecodes(probe);
   };
+  /** A format CUDA reads, for frames that come back to memory, where FFmpeg turns them as it would any other. */
+  const assetCudaReads = async (asset: MediaAsset) => {
+    const probe = await verifiedProbe(asset);
+    return !!probe && cudaDecodes(probe);
+  };
   // Older imports may predate colour detection.
   const colorOf = async (asset: MediaAsset) => asset.color ?? (await verifiedProbe(asset))?.color;
   let zscale: Promise<boolean> | undefined;
@@ -1376,11 +1381,17 @@ async function writeFilterGraph(
         const hardwareCodec = codec ?? (mkvCodec === "hevc" ? "hvc1" : mkvCodec === "h264" ? "avc1" : undefined);
         const accelerate = !proxy && opts.decoder && asset.kind === "video" && hardwareCodec &&
           (!opts.decoder.endsWith("-hevc") || hardwareCodec === "hvc1");
-        // The last test reads the file: these frames stay on the GPU, where a clip stored sideways is not turned.
+        // The last test reads the file: these frames stay on the GPU, where a clip stored sideways is not turned. Colour
+        // effects follow on the small picture, as they do where the CPU shrinks a picture to half its size or less.
         const cudaScale = !!accelerate && opts.decoder === "cuda" && !frameAspect && asset.hasAlpha === false &&
           !!asset.width && !!asset.height && asset.height > H && asset.width * H === asset.height * W &&
-          !clip.sphericalCamera && !clip.transform && !clip.mask && !clip.keyframes?.length && !clipEffects.length && !freeze && !heldStatic && !reversed && !ramped &&
+          !clip.sphericalCamera && !clip.transform && !clip.mask && !clip.keyframes?.length && !freeze && !heldStatic && !reversed && !ramped &&
+          (!clipEffects.length || (onlyColors(clipEffects) && 2 * W * H <= asset.width * asset.height)) &&
           (!clip.blendMode || clip.blendMode === "normal") && !hdr && !logConversion && await assetOnCuda(asset);
+        // Any other clip NVDEC reads is decoded there and comes back to memory whole for the CPU's filters, as
+        // VideoToolbox's do on a Mac. Each 4 s preview section of a 4K H.264 clip moved on the canvas took 20 s of CPU
+        // when the CPU decoded it, and 4.6 s this way; with a blur, 33 s and 17 s (RTX A6000, FFmpeg 9.1, 2026-12-23).
+        const cudaFrames = !!accelerate && opts.decoder === "cuda" && !cudaScale && await assetCudaReads(asset);
         const rowThreads = !proxy && !!opts.rowThreads && !still && codec === "hvc1" && (await verifiedProbe(asset))?.rowParallel === true;
         if (indexedPicture && !proxy && isQuickTimeAvc(asset)) {
           indexedOriginal = verifiedQuickTimeIndex(asset, await verifiedProbe(asset));
@@ -1394,7 +1405,7 @@ async function writeFilterGraph(
         const proRes = !still && asset.hasAlpha && (proxy || asset.kind === "graphic") && /\.mov$/i.test(proxy?.file ?? file);
         // Graphics and preview copies are Scarlet's own and never change their size.
         const resizes = asset.kind === "video" && !still && !proxy && !cudaScale && !opts.singleFrame;
-        originalDecode = proRes ? PRORES_INPUT : cudaScale ? CUDA_FRAMES_INPUT :
+        originalDecode = proRes ? PRORES_INPUT : cudaScale ? CUDA_FRAMES_INPUT : cudaFrames ? CUDA_INPUT :
           accelerate && isPlatformDecoder(opts.decoder) ? platformDecodeArgs(opts.decoder) :
           accelerate && opts.decoder !== "cuda" ? VIDEOTOOLBOX_INPUT :
           rowThreads ? ["-thread_type", "slice"] : shortAvc ? ["-threads", "8"] :
