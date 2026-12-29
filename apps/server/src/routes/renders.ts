@@ -401,6 +401,8 @@ export function renderRoutes(ctx: Ctx) {
         c.header("X-Scarlet-Playback-Deferred", "1");
         throw conflict("playback_unavailable", "This preview can be prepared when more memory or disk space is available.");
       }
+      // Trashing the project stops this too, with the caller still waiting.
+      if (!ctx.shutdown.aborted && !c.req.raw.signal.aborted) requireProjectHeader(ctx, project.id);
       return new Response(null, { status: ctx.shutdown.aborted ? 503 : 499 });
     }
     return c.json({ renderId: render.id, temporaryLevels: render.temporaryLevels, ...(render.range ?? { start: 0, end: duration, full: true }) });

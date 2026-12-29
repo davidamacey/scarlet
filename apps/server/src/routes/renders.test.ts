@@ -351,6 +351,19 @@ function cutPlayback(start: number, end: number, savedVersion = version, urgent?
   });
 }
 
+it("answers 404, not that its caller left, for a cut's movie whose project goes to the trash while it is made", async () => {
+  const { ctx, app } = workspace;
+  const lookup = Promise.withResolvers<undefined>();
+  const levels = vi.spyOn(ctx.renders, "playbackLevels").mockReturnValue(lookup.promise);
+  const movie = cutPlayback(1, 3);
+  await vi.waitFor(() => expect(levels).toHaveBeenCalled());
+  const trashed = await app.request(`/api/projects/${project.id}`, { method: "DELETE", headers: { Authorization: `Bearer ${accessToken(ctx)}` } });
+  expect(trashed.status).toBe(200);
+  const answer = await movie;
+  lookup.resolve(undefined);
+  expect([answer.status, await answer.json()]).toEqual([404, { error: { code: "not_found", message: `project ${project.id} not found` } }]);
+});
+
 it("skips speculative playback during low memory and releases a warming request if pressure returns", async () => {
   const { ctx } = workspace;
   const low = { concurrency: 2, burst: 0, lowMemory: true };
