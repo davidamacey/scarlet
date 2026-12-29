@@ -1,6 +1,8 @@
-import { applyOps, emptyTimeline, makeMediaClip, type Timeline } from "@scarlet/timeline";
+import { applyOps, emptyTimeline, makeMediaClip, type Project, type Timeline } from "@scarlet/timeline";
 import { expect, it } from "vitest";
-import { summarizeTimeline } from "./analysis.js";
+import { captionSourceClips, summarizeTimeline } from "./analysis.js";
+import { speechOnTimeline } from "./proposed-steps.js";
+import { timelineWords } from "./timeline-perception.js";
 import { OPS_DOC } from "./timeline-validation.js";
 
 const track = (id: string, clips: Timeline["tracks"][number]["clips"]) => ({ id, kind: "video" as const, name: id, muted: false, hidden: false, clips });
@@ -18,4 +20,13 @@ it("tells the assistant what a compound clip is called and what is inside it", (
 
 it("documents each operation on compound clips", () => {
   for (const op of ["makeCompound", "breakCompound", "editCompound"]) expect(OPS_DOC).toContain(`- ${op}: {"op":"${op}"`);
+});
+
+it("hears what is said inside a compound clip, for the transcript, captions and a dip under speech", async () => {
+  const words = new Map([["cam", [{ start: 1, end: 1.5, text: "hello" }]]]);
+  expect(captionSourceClips(nested, id => id === "cam").map(c => [c.mediaId, c.timelineIn, c.sourceIn])).toEqual([["cam", 0, 0]]);
+  expect(timelineWords(nested, words).map(w => [w.text, w.start])).toEqual([["hello", 1]]);
+  const project = { media: [{ id: "cam", kind: "video", hasAudio: true }] } as unknown as Project;
+  const speech = speechOnTimeline(async () => ({ project }), async id => words.get(id) ?? null);
+  expect(await speech(nested, new Set())).toEqual([{ start: 1, end: 1.5 }]);
 });
