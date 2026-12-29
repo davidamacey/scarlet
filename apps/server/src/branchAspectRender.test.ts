@@ -110,3 +110,42 @@ it("renders 16:9 on main and 9:16 on a vertical version within the same project 
   expect(backMain.status).toBe(200);
   expect(backMain.json.project.settings).toMatchObject({ aspect: "16:9", width: 320, height: 180 });
 });
+
+it("draws the mix ?branch= names, with its head and settings, while another mix is open", async () => {
+  const project = workspace.ctx.repos.projects.insert(
+    createProject("Trailer", { aspect: "16:9", width: 320, height: 180, fps: 30 }),
+    true,
+  );
+  workspace.ctx.paths.ensureProject(project.id);
+  await execFileAsync(resolveFfmpeg(), [
+    "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=1:size=320x180:rate=30",
+    "-c:v", "libx264", "-pix_fmt", "yuv420p", join(workspace.ctx.paths.media(project.id), "clip.mp4"),
+  ]);
+  workspace.ctx.repos.projects.putMedia(
+    project.id,
+    { id: "clip_1", name: "clip.mp4", kind: "video", path: "clip.mp4", duration: 1, width: 320, height: 180, fps: 30, hasAudio: false },
+    "ready",
+  );
+  const cut = (end: number) => storeVersion(workspace.ctx, project.id,
+    timelineFromKeepRanges(project.id, "clip_1", [{ start: 0, end }]), { parent: null }).version;
+  const long = cut(1);
+  const short = cut(0.5);
+  workspace.ctx.repos.projects.update(project.id, { head: long });
+  await api("POST", `/projects/${project.id}/branches`,
+    { name: "Shorts", from: short, expectedHead: long, expectedBranch: "main", settings: { aspect: "9:16" } });
+  const back = await api("POST", `/projects/${project.id}/branches`,
+    { name: "main", expectedHead: short, expectedBranch: "Shorts" });
+  expect(back.json.project).toMatchObject({ branch: "main", head: long });
+
+  const asked = await api("POST", `/projects/${project.id}/renders?branch=Shorts`, { kind: "export", quality: "delivery" });
+  expect(asked.status).toBe(201);
+  expect(asked.json.render).toMatchObject({ version: short, projectSettings: { width: 180, height: 320 } });
+  const render = await waitForRender(asked.json.render.id);
+  const probe = await workspace.ctx.render.probeMedia(join(workspace.ctx.paths.renders(project.id), render.path));
+  expect(probe).toMatchObject({ width: 180, height: 320 });
+
+  // A mix that isn't there is refused, never drawn as the open one.
+  const gone = await api("POST", `/projects/${project.id}/renders?branch=Teaser`, { kind: "export", quality: "delivery" });
+  expect(gone).toMatchObject({ status: 409, json: { error: { code: "branch_deleted" } } });
+  expect(workspace.ctx.repos.projects.header(project.id)!.branch).toBe("main");
+});
