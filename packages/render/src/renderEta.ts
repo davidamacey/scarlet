@@ -22,6 +22,7 @@ const HEAVY_VIDEO_EFFECTS = new Set([
   "pixelate",
   "sharpen",
   "chromaKey",
+  "stabilize",
 ]);
 
 /** Minimum wall-clock seconds before reporting an estimate. */

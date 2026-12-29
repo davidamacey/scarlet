@@ -289,7 +289,7 @@ export const EFFECT_NAMES: Record<string, string> = {
   blur: "Blur", spotBlur: "Spot blur", pixelate: "Pixelate", flip: "Flip", vignette: "Vignette", grain: "Film grain",
   videoDenoise: "Video denoise", brightness: "Brightness", contrast: "Contrast", saturation: "Saturation",
   exposure: "Exposure", whiteBalance: "White balance", shadowsHighlights: "Shadows & highlights", colorBalance: "Color balance",
-  color: "Color adjustment", grade: "Color grade", sharpen: "Sharpen", lut: "LUT", fromLog: "Log conversion",
+  color: "Color adjustment", grade: "Color grade", sharpen: "Sharpen", lut: "LUT", fromLog: "Log conversion", chromaKey: "Chroma key", stabilize: "Stabilization",
   denoise: "Noise reduction", deesser: "De-esser", declick: "Click removal", pan: "Stereo pan", reverb: "Reverb",
   expander: "Expander", eq: "EQ", highpass: "High-pass filter", lowpass: "Low-pass filter",
   compressor: "Compressor", limiter: "Limiter", loudnorm: "Loudness", voiceCleanup: "Voice cleanup",
