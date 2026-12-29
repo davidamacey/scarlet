@@ -15,7 +15,7 @@ import { usesRampAudio } from "./stretchedSound.js";
 import { toneMapRevision } from "./hdr.js";
 import { renderSourceHash } from "./graphicKey.js";
 import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
-import { fnum } from "./exec.js";
+import { fnum, rateArg } from "./exec.js";
 import { FRAME_CLOCKED, clipPlacement, endsAtCut, endsJustPastFrame, endsWithinFrameSlack, fadeOutLead, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, needsEdgeRoom, needsTrimTail, offGrid, previewCopyHeight, proxyHeightForClip, ramps, stopsShort, usesExtendedMotion, videoClockStart, wholeFrameShift, type Placement } from "./graphTransform.js";
 import { heldPictures, readPastEnd, sectionPictureClock, startsBetween } from "./graphOptimize.js";
 import { lutStamp, usesLook } from "./nativeLooks.js";
@@ -38,6 +38,7 @@ export const CAPTION_RENDER_REVISION = 1;
 export const MOTION_TRANSFORM_REVISION = 2;
 /** Captions, blend modes, color tables, shapes, transitions, plain colors, blurs and speed ramps drawn by the native worker. */
 const NATIVE_LAYERS_REVISION = "native-layers-1";
+const EXACT_RATE_REVISION = "exact-rate-1";
 
 export interface SegmentKeyOptions {
   quality: RenderQuality;
@@ -603,6 +604,8 @@ export function segmentInfo(project: Project, timeline: Timeline, range: TimeRan
     if (format.encoder?.includes("-native-sdr-") && ((captionRenderer === "chrome" && faces.length > 0) || helperLayers(timeline, range, media, transitions))) {
       key = sha256(stableStringify([key, NATIVE_LAYERS_REVISION]));
     }
+    // Sections are joined without encoding them again, so ones clocked by a decimal NTSC rate never meet exact ones.
+    if (rateArg(project.settings.fps).includes("/")) key = sha256(stableStringify([key, EXACT_RATE_REVISION]));
     return { key, file: path.join(cacheDir, `${key}.mp4`) };
   };
   return { range, ...place(renderer), cached: false, ...(faces.length > 0 && renderer === "chrome" && { drawtext: place("drawtext") }) };

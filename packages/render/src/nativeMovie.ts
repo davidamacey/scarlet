@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import type { Project, Timeline, TimeRange } from "@scarlet/timeline";
 import { writeAvcMovie } from "./avcMovie.js";
 import type { VideoEncoder } from "./encoder.js";
-import { fnum, logReason, logRender, runFfmpeg, settsClock } from "./exec.js";
+import { logReason, logRender, rateArg, runFfmpeg, settsClock } from "./exec.js";
 import { setMp4AmbientViewing } from "./joinMovies.js";
 import { CaptionPictures } from "./nativeCaptions.js";
 import { nativeFrameBinary, readyWorker, renderFramePlan, UnsupportedPicture, type OutputPlan } from "./nativeFrames.js";
@@ -91,13 +91,15 @@ export function deliveryRuns(todo: readonly Pending[], fps: number, workers: num
 }
 
 // FFmpeg parses a decimal video rate into a fraction with both terms
-// bounded by 1,001,000, then doubles the MP4 clock until it is >= 10,000.
+// bounded by 1,001,000 (a fraction it takes as written), then doubles the MP4 clock until it is >= 10,000.
 // Match that clock even when Scarlet uses a camera's measured average rate.
 export function movieClock(fps: number) {
-  const rate = Number(fnum(fps));
-  if (rate < 1 || rate > 240) throw new UnsupportedPicture();
+  const [num, den] = rateArg(fps).split("/").map(Number) as [number, number | undefined];
+  const rate = num / (den ?? 1);
+  if (!(rate >= 1 && rate <= 240)) throw new UnsupportedPicture();
   let scale = 0, ticks = 1, error = Infinity;
-  for (let d = 1; d * rate <= 1_001_000.5; ++d) {
+  if (den) [scale, ticks, error] = [num, den, 0];
+  for (let d = 1; error && d * rate <= 1_001_000.5; ++d) {
     const n = Math.round(d * rate);
     const distance = Math.abs(rate - n / d);
     if (distance < error) {
@@ -202,17 +204,17 @@ export async function nativeMovie(project: Project, timeline: Timeline, range: T
     // Hardware returns one complete access unit per picture. The elementary
     // stream carries no container clock, so stamp HEVC on remux.
     const encode = avc ? [] : hevc && hdr ? [
-      "-y", "-f", "hevc", "-framerate", fnum(fps), "-i", "pipe:0", "-an", "-c:v", "copy", "-tag:v", "hvc1",
+      "-y", "-f", "hevc", "-framerate", rateArg(fps), "-i", "pipe:0", "-an", "-c:v", "copy", "-tag:v", "hvc1",
       "-bsf:v", hdr.metadata + ",setts=ts=N*" + hevc.ticks + ":duration=" + hevc.ticks + ":time_base=1/" + hevc.scale + prescale,
       "-video_track_timescale", String(hevc.scale),
       ...(opts.cacheIntermediate ? [] : ["-movflags", "+faststart"]),
     ] : [
       "-y", "-f", "rawvideo", "-pix_fmt", "nv12", "-video_size", size.width + "x" + size.height,
-      "-framerate", fnum(fps), "-i", "pipe:0", "-an",
+      "-framerate", rateArg(fps), "-i", "pipe:0", "-an",
       "-vf", VIDEO_COLORS, ...outputArgs,
     ];
     const inputPicture = gradedPicture && { ffmpegPath: opts.ffmpegPath, args: [
-      ...gradedPicture, "-an", "-r", fnum(fps), "-c:v", "rawvideo", "-threads", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1",
+      ...gradedPicture, "-an", "-r", rateArg(fps), "-c:v", "rawvideo", "-threads", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1",
     ] };
     const pictures = { ...size, fps, format: "bgra" as const, frames,
       planarInput: gradedPicture ? true as const : undefined,

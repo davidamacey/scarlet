@@ -9,6 +9,7 @@ import { accessSync, constants, statSync } from "node:fs";
 import { availableParallelism, homedir, loadavg } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { isSea } from "node:sea";
+import { exactRate } from "@scarlet/timeline";
 import { encoderRests, usesGraphicsChip, watchGraphicsChip } from "./chipWatch.js";
 
 /** Quiet banner/stdin/error flags shared across ffmpeg invocations. */
@@ -903,6 +904,16 @@ export function fnum(n: number, digits = 6): string {
   if (!s.includes(".")) return s;
   const trimmed = s.replace(/\.?0+$/, "");
   return trimmed === "" || trimmed === "-" || trimmed === "-0" ? "0" : trimmed;
+}
+
+/**
+ * A frame rate for FFmpeg's `-r` and `-framerate`. A standard NTSC rate goes as its exact fraction: written as a decimal,
+ * 29.97 becomes 979001/32666, which other apps read as a custom rate. Only a rate within a thousandth of a frame of a
+ * standard one is that rate, so footage measured at 29.975 keeps its own clock.
+ */
+export function rateArg(fps: number): string {
+  const { num, den } = exactRate(fps).rate;
+  return den !== 1 && Math.abs(num / den - fps) < 0.001 ? `${num}/${den}` : fnum(fps);
 }
 
 /** A time to seek to (-ss). JavaScript writes anything under a microsecond as an exponent ("5.5e-17", which is
