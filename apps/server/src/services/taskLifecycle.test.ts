@@ -604,6 +604,18 @@ it("launches every request with its harness's own tools, a dialogue pass include
   expect(aside.systemPrompt).not.toContain("sandboxed");
 });
 
+it("gives a request's helpers the reading tools the host's own tool server adds, and a side check none", async () => {
+  const env = app.ctx.options.env;
+  try {
+    app.ctx.options.env = { ...env, SCARLET_HELPER_TOOLS: "find_moments,timeline_propose" };
+    const asker = await request("Find the best takes");
+    const { helperTools } = await prompt(asker.id);
+    expect(helperTools).toEqual(expect.arrayContaining(["watch_video", "find_moments"]));
+    expect(helperTools).not.toContain("timeline_propose");
+    expect((await prompt(look(asker, 4).id)).helperTools).toBeUndefined();
+  } finally { app.ctx.options.env = env; }
+});
+
 it("hands off silently when switching models on an answer or on resume-editing, and carries thread Q&A and changes into follow-ups", async () => {
   // 1. Switch model when answering a question: clears old CLI session and gives the new model the structured work recap + Q&A.
   const asking = await request("Tighten the opening and clean up repeats");

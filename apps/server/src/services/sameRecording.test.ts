@@ -1,11 +1,12 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject, sha256 } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { lipSync, lipSyncIdentity, type LipSyncStretch } from "./lipSync.js";
 import { pictureReader, type VideoMedia } from "./pictureReading.js";
+import * as previewPictures from "./previewPictures.js";
 import { savedSpeakerTurns } from "./recordingSpeakers.js";
 
 let dir: string, app: ScarletApp, reads: number[], logs: string[];
@@ -122,6 +123,23 @@ it("takes the speaker turns of the same recording, by number, unless the editor 
   writeFileSync(to, "[{");
   const fifth = recording({ hasAudio: true });
   await expect(ctx.speakers.turns(ctx, fifth.projectId, fifth)).rejects.toThrow();
+});
+
+it("keeps the turns another program gave while it looked for the recording's in another project", async () => {
+  const { ctx } = app, first = recording({ hasAudio: true }), second = recording({ hasAudio: true });
+  mkdirSync(ctx.paths.waveforms(first.projectId), { recursive: true });
+  writeFileSync((await savedSpeakerTurns(ctx, first.projectId, first))!, JSON.stringify([{ start: 0, end: 9, speaker: 0 }]));
+  const { size, mtimeMs } = statSync(join(ctx.paths.media(second.projectId), second.path));
+  const given = [{ start: 0, end: 4, speaker: 1 }, { start: 4, end: 9, speaker: 2 }], identify = previewPictures.previewIdentity;
+  const looking = vi.spyOn(previewPictures, "previewIdentity").mockImplementationOnce(async (...args) => {
+    await ctx.speakers.give(ctx, second.projectId, second, { turns: given, heard: { size, mtimeMs } });
+    return identify(...args);
+  });
+  try {
+    expect(await ctx.speakers.turns(ctx, second.projectId, second)).toEqual(given);
+  } finally { looking.mockRestore(); }
+  expect(logs).toContainEqual(expect.stringContaining("reading_reused what=speakers"));
+  expect(JSON.parse(readFileSync((await savedSpeakerTurns(ctx, second.projectId, second))!, "utf8"))).toEqual(given);
 });
 
 it("takes the lip-sync stretches it would measure itself, and leaves the ones the other project asked for", async () => {

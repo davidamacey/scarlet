@@ -429,6 +429,26 @@ it("returns a cached source sheet with the actual scene change, and rejects inva
   await expect(client.contactSheet(projectId, { from: 0, to: 121 })).rejects.toMatchObject({ status: 400 });
 });
 
+it("draws an upright edit's sheets in narrow cells, from kept pictures and single frames alike", async () => {
+  const { ctx } = workspace;
+  const { id } = ctx.repos.projects.insert(createProject("Upright", { width: 180, height: 320, fps: 25 }));
+  ctx.paths.ensureProject(id);
+  await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=white:s=180x320:r=25:d=2",
+    "-c:v", "libx264", "-threads", "1", join(ctx.paths.media(id), "upright.mp4")]);
+  ctx.repos.projects.putMedia(id, { id: "upright", kind: "video", name: "upright", path: "upright.mp4", duration: 2, fps: 25, width: 180, height: 320 }, "ready");
+  const tl = emptyTimeline(id);
+  tl.tracks[0]!.clips = [makeMediaClip("upright", 0, 2, 0, { id: "v" })];
+  ctx.repos.projects.initializeHead(id, null, storeVersion(ctx, id, tl, { parent: null }).version);
+  for (const mode of ["activity", "uniform"] as const) {
+    const { windows: [w] } = await ready(() => client.contactSheet(id, { from: 0, to: 2, count: 6, mode }));
+    const picture = Buffer.from(w!.jpeg, "base64");
+    const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "mjpeg", "-i", "pipe:0", "-vf", "format=gray", "-f", "rawvideo", "-"], { stdin: picture });
+    expect([mode, w!.columns, w!.timestamps.length, stdout.length]).toEqual([mode, 6, 6, 622 * 204]);
+    // White fills all but the edges of every cell in the picture's middle row.
+    expect([...stdout.subarray(90 * 622, 91 * 622)].filter(level => level > 200).length).toBeGreaterThan(580);
+  }
+});
+
 it("doesn't render a long window of the edit to read its frames when they can't be drawn", async () => {
   const { ctx } = workspace;
   const tl = emptyTimeline(projectId);

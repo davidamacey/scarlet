@@ -1,5 +1,5 @@
 import { z } from "zod/v3";
-import type { TimeRange, TranscriptSegment } from "@scarlet/timeline";
+import { AudioTrackSelection, type TimeRange, type TranscriptSegment } from "@scarlet/timeline";
 import type { FragmentEvidence } from "./joinFragments.js";
 
 type HeardWord = TimeRange & { text: string };
@@ -355,6 +355,20 @@ export const SourceAudioOptions = {
   to: z.number().finite().positive(),
 };
 export interface AcousticFiller extends TimeRange { confidence: number }
+/** The most turns `SpeakerTurnsRequest` takes: one every two seconds of a day-long recording. */
+const SPEAKER_TURNS_MOST = 43_200;
+/** Who speaks when over a whole recording, in source seconds. People are numbered from 1; 0 is a voice nobody was matched to. */
+export const SpeakerTurnsRequest = z.union([
+  z.object({ turns: z.null() }),
+  z.object({
+    turns: z.array(z.object({ start: z.number().finite().nonnegative(), end: z.number().finite().positive(), speaker: z.number().int().nonnegative().max(1000) })
+      .refine(turn => turn.end > turn.start, "A turn ends after it starts")).max(SPEAKER_TURNS_MOST),
+    /** The file as it was read, from a file listing or the asset's `fingerprintStamp`, and the track heard when it wasn't the first. */
+    heard: z.object({ size: z.number().int().nonnegative(), mtimeMs: z.number().finite(), audioTrack: AudioTrackSelection.optional() }),
+  }),
+]);
+export type SpeakerTurnsRequest = z.infer<typeof SpeakerTurnsRequest>;
+
 export interface DialogueDetections {
   segments: TranscriptSegment[];
   acoustic: AcousticFiller[];

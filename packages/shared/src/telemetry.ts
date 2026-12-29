@@ -148,6 +148,8 @@ const FEATURES = [
 
   ["PUT", "/media/:mediaId/voice-roles", "media.voice_roles"],
   ["PUT", "/media/:mediaId/audio-track", "media.audio_track"],
+  ["PUT", "/projects/:id/media/:mediaId/speaker-turns", "media.speaker_turns"],
+  ["PUT", "/projects/:id/media/:mediaId/facts", "media.facts"],
   ["POST", "/projects/:id/media", "media.upload"],
   ["POST", "/projects/:id/media/import", "media.import"],
   ["POST", "/projects/:id/media/:mediaId/organize", "media.organize"],

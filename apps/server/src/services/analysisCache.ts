@@ -48,6 +48,12 @@ export class AnalysisCache<T> {
     });
   }
 
+  /** Forget a finished result, so the next request reads it again. Work under way goes on. */
+  forget(key: string) {
+    this.bytes -= this.entries.get(key)?.bytes ?? 0;
+    this.entries.delete(key);
+  }
+
   private async load(key: string, decode: (signal: AbortSignal) => Promise<T>, signal: AbortSignal, priority: boolean): Promise<T> {
     if (this.active >= this.workers) await new Promise<void>((resolve, reject) => {
       const queued = { key, priority, resume: () => { signal.removeEventListener("abort", cancel); resolve(); } };

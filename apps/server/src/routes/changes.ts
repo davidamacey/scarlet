@@ -6,14 +6,32 @@ import { namedTimelineEdits, ApproveRequest, FlagEditRequest, KeepEditsRequest, 
 import type { AppEnv } from "../auth.js";
 import { PEER_HEADER } from "../devices/origin.js";
 import type { Ctx } from "../context.js";
+import type { ChangePlace } from "../repo/changes.js";
 import { badRequest } from "../errors.js";
 import { approveChange, refreshEmptyLeftOut, changeDiff, flagEdit, keepEdits, keptEdits, unkeepEdits, saveCutAssessments, saveCutChoices, prepareCutReview, scheduleSpotCheck, submitDialogueCuts, rejectChange, reopenChange, reviseChange, reviseStagedCut, withCallSources, withSpotCapability, writeOutSteps } from "../services/changes.js";
 import { proposeChangeWithProjectionRefresh } from "../services/changes/propose.js";
-import { jsonBody, requireProjectHeader, requireScoped, TIMELINE_JSON_BYTES } from "./util.js";
+import { jsonBody, optionalNumberParam, requireProjectHeader, requireScoped, TIMELINE_JSON_BYTES } from "./util.js";
 import { requestAttempt, requireProjectEditAttempt } from "../services/taskAttempt.js";
 import { startDecisionCheck } from "../services/learnings.js";
 import { requestOf, saveAsRequest } from "../services/taskModels.js";
 import { branchForTask, branchHead } from "../services/branches.js";
+
+/** The most edits one page holds, and how many it holds when only a cursor is given. */
+const PAGE_MOST = 200, PAGE_USUAL = 50;
+const Place = z.tuple([z.string().min(1).max(64), z.string().min(1).max(128)]);
+
+/** Which page of a project's edits a caller asks for. Without either parameter it gets them all, as it always has. */
+function changePage(limit: string | undefined, cursor: string | undefined): { limit: number; after?: ChangePlace } | undefined {
+  if (limit === undefined && cursor === undefined) return;
+  const count = optionalNumberParam(limit, "limit") ?? PAGE_USUAL;
+  if (!Number.isInteger(count) || count < 1 || count > PAGE_MOST) throw badRequest("bad_param", `query parameter "limit" must be a whole number from 1 to ${PAGE_MOST}`);
+  if (cursor === undefined) return { limit: count };
+  let place: unknown;
+  try { place = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")); } catch { /* refused below */ }
+  const parsed = Place.safeParse(place);
+  if (!parsed.success) throw badRequest("bad_cursor", "This isn’t a page of the project’s edits. Start again without a cursor.");
+  return { limit: count, after: { createdAt: parsed.data[0], id: parsed.data[1] } };
+}
 
 export function changeRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
@@ -123,12 +141,15 @@ export function changeRoutes(ctx: Ctx) {
     const project = requireProjectHeader(ctx, c.req.param("id"));
     const state = c.req.query("state");
     // Peer replies always go through the media path filter in c.json.
-    const rows = ctx.repos.changes.history(project.id, state ? ChangeState.parse(state) : undefined, c.req.header(PEER_HEADER) !== "1");
+    const page = changePage(c.req.query("limit"), c.req.query("cursor"));
+    const query = [project.id, state ? ChangeState.parse(state) : undefined, c.req.header(PEER_HEADER) !== "1"] as const;
+    const { changes: rows, next } = page ? ctx.repos.changes.page(...query, page.limit, page.after) : { changes: ctx.repos.changes.history(...query) };
+    const nextCursor = next && Buffer.from(JSON.stringify([next.createdAt, next.id])).toString("base64url");
     const changes = rows.map(change => typeof change === "string" ? change : refreshEmptyLeftOut(ctx, project, change));
     for (const change of changes) if (typeof change !== "string") scheduleSpotCheck(ctx, change, project.settings.fps);
-    if (!changes.some(change => typeof change === "string")) return c.json({ changes });
+    if (!changes.some(change => typeof change === "string")) return c.json({ changes, ...(nextCursor && { nextCursor }) });
     const json = changes.map(change => typeof change === "string" ? change : JSON.stringify(change));
-    return c.body(`{"changes":[${json.join(",")}]}`, 200, { "Content-Type": "application/json" });
+    return c.body(`{"changes":[${json.join(",")}]${nextCursor ? `,"nextCursor":"${nextCursor}"` : ""}}`, 200, { "Content-Type": "application/json" });
   });
 
   r.on("GET", ["/changes/:changeId", "/projects/:projectId/changes/:changeId"], async (c) => {

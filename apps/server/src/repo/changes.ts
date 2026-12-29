@@ -3,6 +3,9 @@ import { Change, LEFT_OUT_READING } from "@scarlet/timeline";
 import { now, type Db } from "../db.js";
 import { ReviewStore } from "./store.js";
 
+/** Where an edit stands in a project's history. */
+export interface ChangePlace { createdAt: string; id: string }
+
 export class ChangesRepo extends ReviewStore<Change> {
   constructor(db: Db) {
     super(db, "changes", Change, change => ({
@@ -34,6 +37,20 @@ export class ChangesRepo extends ReviewStore<Change> {
     const rows = this.rows("project_id = ?" + (state ? " AND state = ?" : ""),
       state ? [projectId, state] : [projectId], "created_at DESC");
     return allowJson ? this.historyRows(rows) : this.parseRows(rows);
+  }
+
+  /**
+   * `history` one page at a time, newest first and then by id, since a pass saves several edits in one moment. `after` is
+   * the last edit of the page before: edits saved or decided meanwhile neither repeat one nor skip one.
+   */
+  page(projectId: string, state: Change["state"] | undefined, allowJson: boolean, limit: number, after?: ChangePlace): { changes: (Change | string)[]; next?: ChangePlace } {
+    // `+state` leaves the index to the order: a page of one state is found by walking the history, not by sorting it.
+    const rows = this.db.prepare(`SELECT json, created_at AS createdAt, id FROM changes WHERE project_id = ? AND created_at > ''
+      ${after ? "AND (created_at, id) < (?, ?)" : ""} ${state ? "AND +state = ?" : ""} ORDER BY created_at DESC, id DESC LIMIT ?`)
+      .all(projectId, ...after ? [after.createdAt, after.id] : [], ...state ? [state] : [], limit + 1) as Array<{ json: string } & ChangePlace>;
+    const page = rows.slice(0, limit), last = page.at(-1);
+    return { changes: allowJson ? this.historyRows(page) : this.parseRows(page),
+      ...(rows.length > limit && last && { next: { createdAt: last.createdAt, id: last.id } }) };
   }
 
   private historyRows(rows: { json: string }[]) {

@@ -3,7 +3,7 @@
  * browsers (uses global fetch). Used by the web UI, MCP server and agent host.
  */
 import type { FilesOnTheWay } from "./devices.js";
-import type { PictureReview } from "./inspection.js";
+import type { PictureReview, SpeakerTurnsRequest } from "./inspection.js";
 import type { MediaPreferenceRequest, WatchedFolder } from "./api.js";
 import type { EditReviewRequest, UsageCheckpoint } from "./telemetry.js";
 import type { GenerateImageRequest, ImageGenerateResult, Listener, ListenResult, SubmittedImageMeta, WatchResult } from "./capabilities.js";
@@ -354,6 +354,18 @@ export class ScarletClient extends ClientTransport {
   setMediaAudioTrack(mediaId: string, audioTrack: AudioTrackSelection) {
     return this.put<{ media: MediaAsset }>(`/media/${apiPathId(mediaId)}/audio-track`, { audioTrack });
   }
+  /** What a library the file came from says of it, in a sentence or two, for the summary each request starts from. `null` takes it away. */
+  setMediaFacts(projectId: string, mediaId: string, facts: string | null) {
+    return this.put<{ media: MediaAsset }>(`/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}/facts`, { facts });
+  }
+  /**
+   * Speaker turns another program found over a whole recording, which take the place of Scarlet's own analysis and label
+   * its transcript again. `heard` is what that program read: the file's size and time then, and the audio track when it
+   * wasn't the first. Turns for a file or a track that has since changed are refused. `turns: null`: none are coming.
+   */
+  setSpeakerTurns(projectId: string, mediaId: string, body: SpeakerTurnsRequest) {
+    return this.put<{ media: MediaAsset }>(`/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}/speaker-turns`, body);
+  }
   /** Assign isolated voice inputs (me / other) on a synchronized multi-input recording. */
   setMediaVoiceRoles(mediaId: string, body: { roles: DialogueVoiceRoles; from: number; to: number }) {
     return this.put<{ media: MediaAsset }>(`/media/${apiPathId(mediaId)}/voice-roles`, body);
@@ -600,8 +612,9 @@ export class ScarletClient extends ClientTransport {
       notApplied?: { reason: string; currentVersion: string; editorAsked?: string[] };
     }>(`/projects/${projectId}/changes?summary=true`, body);
   }
-  changes(projectId: string, state?: string) {
-    return this.get<{ changes: Change[] }>(withQuery(`/projects/${projectId}/changes`, { state: state || undefined }));
+  /** Every edit, newest first, or with `page` up to `limit` of them (50, at most 200): `nextCursor` asks for the next ones, and is absent on the last page. */
+  changes(projectId: string, state?: string, page?: { limit?: number; cursor?: string }) {
+    return this.get<{ changes: Change[]; nextCursor?: string }>(withQuery(`/projects/${projectId}/changes`, { state: state || undefined, ...page }));
   }
   changeRecord(changeId: string) {
     return this.withResource("changes", changeId, path => this.get<{ change: Change }>(`${path}?view=record`));

@@ -411,12 +411,16 @@ export class ProjectsRepo {
   putMedia(projectId: string, asset: MediaAsset, status: MediaStatus, error?: string): MediaWithStatus {
     // When it was added is its row's, and `missing` is derived from disk at read time, so neither is stored in JSON.
     const { addedAt: _addedAt, missing: _missing, ...parsed } = MediaAsset.parse(asset);
-    // A background probe may have started before the editor moved this file. Only the folder route changes placement.
-    const existing = this.db.prepare("SELECT json_extract(json, '$.folder') AS folder, removed_at FROM media WHERE id = ?").get(parsed.id) as { folder: string | null; removed_at: string | null } | undefined;
+    // A background probe may have started before the editor moved this file. Only the folder route changes placement,
+    // and only `setMediaFacts` what a library says of it.
+    const existing = this.db.prepare("SELECT json_extract(json, '$.folder') AS folder, json_extract(json, '$.facts') AS facts, removed_at FROM media WHERE id = ?")
+      .get(parsed.id) as { folder: string | null; facts: string | null; removed_at: string | null } | undefined;
     if (existing?.removed_at) throw conflict("media_removed", "This file was removed from the project.");
     if (existing) {
       if (existing.folder) parsed.folder = existing.folder;
       else delete parsed.folder;
+      if (existing.facts) parsed.facts = existing.facts;
+      else delete parsed.facts;
     }
     const added = !existing;
     this.db
@@ -429,6 +433,11 @@ export class ProjectsRepo {
     if (added) this.touch(projectId);
     const row = this.db.prepare("SELECT created_at FROM media WHERE id = ?").get(parsed.id) as { created_at: string };
     return { ...parsed, addedAt: parsed.chosenAt ?? row.created_at, status, error };
+  }
+
+  setMediaFacts(mediaId: string, facts: string | null) {
+    if (facts === null) this.db.prepare("UPDATE media SET json = json_remove(json, '$.facts') WHERE id = ?").run(mediaId);
+    else this.db.prepare("UPDATE media SET json = json_set(json, '$.facts', ?) WHERE id = ?").run(facts, mediaId);
   }
 
   /** Take a file out of its project. Its scan pages and its cache request go with the row; its files are the caller's. */

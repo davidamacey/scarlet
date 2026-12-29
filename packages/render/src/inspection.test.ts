@@ -383,6 +383,51 @@ it("packs frames it is handed into one labelled sheet, three to a row", async ()
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+it("lays upright pictures in six narrow columns, so a phone's sheet isn't two thirds black", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-upright-"));
+  try {
+    const film = async (name: string, source: string) => {
+      const file = join(dir, name);
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", source, "-f", "lavfi", "-i", "sine=d=2", "-shortest",
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", file]);
+      return file;
+    };
+    const upright = await film("upright.mp4", "testsrc2=s=360x640:r=30:d=2");
+    // A phone stores its upright video on its side, with a rotation to show it by.
+    const onItsSide = join(dir, "phone.mp4");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-display_rotation", "90", "-i", await film("side.mp4", "testsrc2=s=640x360:r=30:d=2"), "-c", "copy", onItsSide]);
+    // The published count for a picture: one token for each 28-pixel square it touches.
+    const tokens = ({ width, height }: { width: number; height: number }) => Math.ceil(width / 28) * Math.ceil(height / 28);
+    const range = { start: 0, end: 2 }, opts = { origin: 0, fps: 30, count: 12 };
+    for (const file of [upright, onItsSide]) {
+      const sheets = [await contactSheet(file, range, { ...opts, mode: "uniform" }), await contactSheet(file, range, { ...opts, mode: "scene", sourceWidth: 1280 }),
+        await reviewWindow(file, range, { ...opts, tempDir: dir })];
+      for (const sheet of sheets) {
+        const size = jpegSize(Buffer.from(sheet.jpeg, "base64"))!;
+        expect([sheet.columns, sheet.timestamps.length, size]).toEqual([6, 12, { width: 6 * 102 + 10, height: 2 * 204 + 2 }]);
+        expect(tokens(size)).toBeLessThan(400);
+      }
+    }
+    // Frames drawn one by one, and an upright edit's own pictures, which come centred in a wide black frame.
+    const times = [0, 0.4, 0.8, 1.2];
+    const stills = await Promise.all(times.map(t => extractFrame(upright, t, { width: 180 })));
+    const packed = await packSheet(stills, times, false);
+    expect([packed.columns, jpegSize(Buffer.from(packed.jpeg, "base64"))]).toEqual([4, { width: 4 * 102 + 6, height: 204 }]);
+    const { stdout: raw } = await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=white:s=100x180:d=1:r=2,pad=320:180:(ow-iw)/2:0,format=yuv420p", "-f", "rawvideo", "-"]);
+    const drawn = await packSheet([raw.subarray(0, 86400), raw.subarray(86400)], [0, 0.5], true, undefined, 9 / 16);
+    const jpeg = Buffer.from(drawn.jpeg, "base64");
+    expect([drawn.columns, jpegSize(jpeg)]).toEqual([2, { width: 2 * 102 + 2, height: 204 }]);
+    const { stdout: row } = await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "mjpeg", "-i", "pipe:0", "-vf", "crop=206:2:0:90,scale=206:1,format=gray", "-f", "rawvideo", "-"], { stdin: jpeg });
+    // Both pictures are whole: white from edge to edge of their cells, but for a pixel or two of black at each side.
+    expect([...row].filter(level => level > 200).length).toBeGreaterThanOrEqual(196);
+    // Mostly wide pictures keep the wide cells.
+    const wide = await extractFrame(await film("wide.mp4", "testsrc2=s=640x360:r=30:d=1"), 0, { width: 320 });
+    expect((await packSheet([wide, stills[0]!, wide, stills[1]!], times, "mixed-jpeg")).columns).toBe(3);
+    const mostly = await packSheet([wide, stills[0]!, stills[1]!, stills[2]!], times, "mixed-jpeg");
+    expect([mostly.columns, jpegSize(Buffer.from(mostly.jpeg, "base64"))]).toEqual([4, { width: 4 * 102 + 6, height: 204 }]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 /** Width and height from a baseline JPEG’s frame header. */
 function jpegSize(jpeg: Buffer) {
   for (let at = 2; at + 9 < jpeg.length;) {

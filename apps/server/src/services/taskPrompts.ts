@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { openingPictures } from "./openingPictures.js";
 import { readReview } from "./reviewProjection.js";
 import { buildPromptParts, type EarlierRequest, type LayoutCheckContext } from "@scarlet/mcp/prompt";
-import { HELPER_TOOLS, taskCapabilities, cutText, finishReview, harnessResumes, wellFormed, isAsideTask, isHandOff, isImageGenerate, isLearnFromVideo, isLayerCheck, isLearningCheck, isLibraryTask, isListenCheck, isProjectEditTask, isRejectRequest, isSkillEdit, isStyleGuideEdit, LIBRARY_PROJECT_ID, PROJECT_EDIT_TASK_KINDS, requestText, usesTaskWorkspace, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
+import { helperTools, taskCapabilities, cutText, finishReview, harnessResumes, wellFormed, isAsideTask, isHandOff, isImageGenerate, isLearnFromVideo, isLayerCheck, isLearningCheck, isLibraryTask, isListenCheck, isProjectEditTask, isRejectRequest, isSkillEdit, isStyleGuideEdit, LIBRARY_PROJECT_ID, PROJECT_EDIT_TASK_KINDS, requestText, usesTaskWorkspace, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
 import type { Change, MediaAsset, Project } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now as nowIso } from "../db.js";
@@ -82,11 +82,11 @@ export async function hostTaskPrompt(ctx: Ctx, task: Task, opts: PromptOptions =
 // Whether the host launches the CLI with its own to-do tool on, with its shell, file and web tools (every request:
 // the editor's decision of 2026-11-21 that no rule in Scarlet's code picks which run gets them, so what to use them
 // for is the model's call), and what it says when it refuses a tool.
-function launchOptions(task: Task, aside: boolean, plans: boolean, workspaceTools: boolean, extendedCacheTtl: boolean) {
+function launchOptions(ctx: Ctx, task: Task, aside: boolean, plans: boolean, workspaceTools: boolean, extendedCacheTtl: boolean) {
   return {
     ...(plans && { plan: true }),
     // A request may have helpers that watch, hear and read for it and change nothing (none until 2026-12-13).
-    ...(isProjectEditTask(task) && !aside && !task.context.evidenceOnly && { helperTools: [...HELPER_TOOLS] }),
+    ...(isProjectEditTask(task) && !aside && !task.context.evidenceOnly && { helperTools: helperTools((ctx.options.env ?? process.env).SCARLET_HELPER_TOOLS) }),
     ...(workspaceTools && { workspace: true }),
     ...(extendedCacheTtl && { extendedCacheTtl: true }),
     refusedTool: workspaceTools ? REFUSED_OUTSIDE : REFUSED_TOOL,
@@ -195,7 +195,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
         : `${task.resumesAfterProjectStop ? PAUSED : before?.connectionLost ? RECONNECTED : INTERRUPTED}${since ? `\n\n${since}` : ""}`),
       resumeSession,
       ...(inheritedWorkspaceId && { sessionWorkspaceId: inheritedWorkspaceId }),
-      ...launchOptions(task, aside, plans, workspaceTools, isProjectEditTask(task)),
+      ...launchOptions(ctx, task, aside, plans, workspaceTools, isProjectEditTask(task)),
     };
   }
   const project = header ? ctx.repos.projects.withMedia(header) : undefined;
@@ -382,7 +382,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
     || c.dialogueOperation === "first-cut"
     || Boolean(workspace && (workspace.mediaProcessing.ingesting > 0 || workspace.mediaProcessing.transcribing > 0))
   );
-  const launch = launchOptions(task, aside, plans, workspaceTools, extendedCacheTtl);
+  const launch = launchOptions(ctx, task, aside, plans, workspaceTools, extendedCacheTtl);
   if (resumeSession) {
     // Freeze the static system prompt across resumes so edited skills/styles/settings mid-session never bust the cache.
     if (inheritedWorkspaceId && task.sessionWorkspaceId !== inheritedWorkspaceId) {

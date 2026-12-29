@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENT_LABEL, AgentAvailability } from "./agents.js";
-import { listenerKey, agentCapabilities, canHear, harnessGeneratesImages, harnessResumes, modelAbilities, modelInputModalities, modelSeesImages, chooseImageGenerator, chooseListener, chooseWatcher, hearingModels, imageGenerationModels, listenerAmong, modelHearsAudioFiles, modelWatchesVideoFiles, toolWait, watchingModels, workspaceCapabilities } from "./capabilities.js";
+import { HELPER_TOOLS, helperTools, listenerKey, agentCapabilities, canHear, harnessGeneratesImages, harnessResumes, modelAbilities, modelInputModalities, modelSeesImages, chooseImageGenerator, chooseListener, chooseWatcher, hearingModels, imageGenerationModels, listenerAmong, modelHearsAudioFiles, modelWatchesVideoFiles, toolWait, watchingModels, workspaceCapabilities } from "./capabilities.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -265,6 +265,23 @@ describe("Ollama, LM Studio, OpenRouter and a custom endpoint", () => {
     for (const model of ["qwen3-coder", "gpt-oss-120b", "deepseek-chat", "llama-3.3-70b", "glm-4.6", undefined]) {
       expect(agentCapabilities("custom", undefined, model).images, String(model)).toBe(false);
     }
+  });
+});
+
+describe("tools a request's helpers have", () => {
+  it("adds the names SCARLET_HELPER_TOOLS gives, for a host whose tool server has reading tools of its own", () => {
+    expect(helperTools(undefined)).toEqual(HELPER_TOOLS);
+    expect(helperTools(" , ")).toEqual(HELPER_TOOLS);
+    expect(helperTools("find_moments, media_facts,,find_moments,timeline_get")).toEqual([...HELPER_TOOLS, "find_moments", "media_facts"]);
+  });
+
+  it("leaves out a tool of Scarlet's that helpers don't have, and anything that isn't a tool's name, and says so once", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(helperTools("timeline_propose,Bash(rm *),cues_get,mcp__other__write")).toEqual([...HELPER_TOOLS, "cues_get"]);
+      helperTools("timeline_propose,Bash(rm *),cues_get,mcp__other__write");
+      expect(warn.mock.calls).toEqual([["[scarlet] SCARLET_HELPER_TOOLS left out 3 names: helpers only read, so it takes the lower-case names of a host's own reading tools"]]);
+    } finally { warn.mockRestore(); }
   });
 });
 

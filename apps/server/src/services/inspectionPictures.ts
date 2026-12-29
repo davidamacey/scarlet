@@ -190,7 +190,7 @@ export function inspectionPictures(ctx: Ctx) {
         : await Promise.all(indices.map(i => stills.get(JSON.stringify([identity, i]), demand => ctx.track(read(demand, (options, active) =>
           renderTimelineFrame(project, timeline, { start: i / fps, end: (i + 1) / fps }, mediaRoot, active, 320,
             { ...options, nativeFrames: drawsWithScarlet(ctx.settings().render) && "check", decoder: timelinePreviewDecoder(accel, options.decoder) })), project.id), { signal })));
-      const sheet = await lane.run(signal => packSheet(frames, indices.map(i => i / fps), raw, signal), { signal });
+      const sheet = await lane.run(signal => packSheet(frames, indices.map(i => i / fps), raw, signal, project.settings.width / project.settings.height), { signal });
       return { ...sheet, changedFrames: activity ? changes.size : undefined };
     })(), project.id), { signal: subscriber });
     if (identity !== await inspectionKey()) throw new Error("Timeline inputs changed during inspection.");

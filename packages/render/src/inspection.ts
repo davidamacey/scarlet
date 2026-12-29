@@ -9,7 +9,7 @@ import { drawtextFontArg } from "./fonts.js";
 import { removeTemporary } from "./heldFile.js";
 import { CUDA_FRAMES_INPUT, VIDEOTOOLBOX_INPUT, rangeInput } from "./mediaInput.js";
 import { heldFrames, pictureInput, sampledInput } from "./pictureSeek.js";
-import { probeMedia, withDecoderFallback, type FfprobeOutput } from "./probe.js";
+import { probeMedia, shownAspect, withDecoderFallback, type FfprobeOutput } from "./probe.js";
 import { stillLookFilters, toneMapFilters, type HdrTransfer, type SdrLook } from "./hdr.js";
 import { logConversionFilters } from "./effects.js";
 import { colorInputFilters, logInputFilters, type LogConversion } from "./logConversion.js";
@@ -92,20 +92,51 @@ export const activityFilter = activityFilterAt(ACTIVITY_THRESHOLD);
 export const UNLABELLED_SHEET = "The pictures have no time labels because this copy of FFmpeg can’t draw text: `timestamps` gives each picture’s time, "
   + "left to right and top to bottom. Installing FFmpeg with Scarlet’s setup instructions and restarting Scarlet brings the labels back.";
 
+/** The width `sheetScale` gives an upright picture, which fills the 180 rows of its cell. */
+const uprightWidth = (aspect: number) => Math.max(2, Math.floor(180 * aspect / 2 + 1e-9) * 2);
+/** The narrowest cell a time label fits in. */
+const LABEL_WIDTH = 96;
+
+/**
+ * How a sheet's pictures are laid out: three wide cells to a row, or six narrow ones when most of the pictures are
+ * upright. In a wide cell a phone's 100x180 picture left two thirds of the sheet black, and a model is charged for a
+ * sheet by its size: twelve of them were 964x822 and are 622x410, a third of the tokens for the same pictures.
+ */
+function sheetLayout(aspects: Array<number | undefined>, count = aspects.length) {
+  const upright = aspects.filter((aspect): aspect is number => aspect !== undefined && aspect < 1);
+  if (upright.length * 2 <= aspects.length) return { columns: Math.min(3, count), cell: 320 };
+  return { columns: Math.min(6, count), cell: Math.max(LABEL_WIDTH, ...upright.map(aspect => uprightWidth(aspect) + 2)) };
+}
+
+/** A JPEG's width over its height, from its frame header. */
+function jpegAspect(jpeg: Buffer): number | undefined {
+  for (let at = 2; at + 9 <= jpeg.length && jpeg[at] === 0xff; at += 2 + jpeg.readUInt16BE(at + 2)) {
+    const marker = jpeg[at + 1]!;
+    // Every start-of-frame marker. C4, C8 and CC, among them, name tables.
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) return jpeg.readUInt16BE(at + 7) / jpeg.readUInt16BE(at + 5);
+  }
+}
+
 /** Each picture with its time under it; without `labels`, the same layout with the strip left blank. */
-function tileSheet(count: number, labels: boolean, toneMap: string[] = [], mode?: "overview" | "mixed-jpeg") {
-  const overview = mode === "overview";
+function tileSheet(count: number, labels: boolean, { columns, cell }: ReturnType<typeof sheetLayout>, toneMap: string[] = [], mode?: "overview" | "mixed-jpeg") {
+  const overview = mode === "overview", narrow = cell < 320;
   const dynamic = mode === "mixed-jpeg" ? ":eval=frame" : "";
-  const columns = overview ? count : Math.min(3, count);
   const rows = Math.ceil(count / columns);
   const labelFont = drawtextFontArg();
-  return [...overview ? ["pad=384:240:0:0"] : [sheetScale + dynamic, ...toneMap, "pad=320:204:(ow-iw)/2:(180-ih)/2" + dynamic], "setsar=1",
-    ...labels ? [`drawtext=${labelFont}:text='%{pts\\:flt} s':fontsize=16:fontcolor=white:x=6:y=${overview ? 219 : 183}`] : [],
+  // A wide picture among upright ones is drawn smaller, to fit their cell.
+  const scale = narrow ? sheetScale.replaceAll("320", String(cell)) : sheetScale;
+  // To the millisecond in a narrow cell, which the six decimals of a time past 100 s would run out of.
+  const time = narrow ? "%{eif\\:round(t*1000)/1000\\:d}.%{eif\\:mod(round(t*1000),1000)\\:d\\:3}" : "%{pts\\:flt}";
+  return [...overview ? ["pad=384:240:0:0"] : [scale + dynamic, ...toneMap, `pad=${cell}:204:(ow-iw)/2:(180-ih)/2` + dynamic], "setsar=1",
+    ...labels ? [`drawtext=${labelFont}:text='${time} s':fontsize=16:fontcolor=white:x=${narrow ? 4 : 6}:y=${overview ? 219 : 183}`] : [],
     `tile=${columns}x${rows}:nb_frames=${count}:padding=2:color=black`].join(",");
 }
 
-export async function packSheet(frames: Buffer[], timestamps: number[], raw: boolean | "overview" | "mixed-jpeg", signal?: AbortSignal) {
+/** `aspect`: the shape of the picture centred in each 320x180 raw frame, which can't say it itself. Wide when left out. */
+export async function packSheet(frames: Buffer[], timestamps: number[], raw: boolean | "overview" | "mixed-jpeg", signal?: AbortSignal, aspect?: number) {
   const overview = raw === "overview";
+  const layout = overview ? { columns: frames.length, cell: 384 } : sheetLayout(raw === true ? [aspect] : frames.map(jpegAspect), frames.length);
+  const crop = raw === true && layout.cell < 320 ? `crop=${uprightWidth(aspect!)}:180,` : "";
   // Changing JPEG dimensions normally resets the tile filter and drops earlier pictures. Keep its state
   // while recomputing the scale and padding for each picture in a mixed-camera sheet.
   const input = raw === true || overview ? ["-f", "rawvideo", "-pixel_format", overview ? "rgb24" : "yuv420p", "-video_size", overview ? "384x216" : "320x180"]
@@ -113,10 +144,10 @@ export async function packSheet(frames: Buffer[], timestamps: number[], raw: boo
   const pts = timestamps.map((t, i) => `eq(N,${i})*${Math.round(t * 1e6)}`).join("+");
   const labels = await hasDrawtext();
   const { stdout } = await runCapture(resolveFfmpeg(), ["-nostdin", "-v", "error", ...input, "-i", "pipe:0",
-    "-vf", `settb=AVTB,setpts='${pts}',${tileSheet(frames.length, labels, [], typeof raw === "string" ? raw : undefined)}`, "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"],
+    "-vf", `settb=AVTB,setpts='${pts}',${crop}${tileSheet(frames.length, labels, layout, [], typeof raw === "string" ? raw : undefined)}`, "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"],
     { stdin: Buffer.concat(frames), signal, maxStdout: 2 * 1024 * 1024 });
   if (!stdout.length) throw new Error("No contact sheet produced.");
-  return { timestamps, columns: overview ? frames.length : Math.min(3, frames.length), jpeg: stdout.toString("base64"), ...!labels && { note: UNLABELLED_SHEET } };
+  return { timestamps, columns: layout.columns, jpeg: stdout.toString("base64"), ...!labels && { note: UNLABELLED_SHEET } };
 }
 
 interface SheetOptions {
@@ -233,12 +264,13 @@ async function readSheet(file: string, range: TimeRange, opts: SheetOptions, ret
     opts.focus === undefined ? undefined : opts.focus - origin);
   const labels = await hasDrawtext(bin);
   // Kept pictures have their colour already.
-  const graph = selectedSheet(duration, times, origin, labels, pictures ? [] : [...toneMap, ...fromLog, ...stillLook, ...await sheetColor(bin)]);
+  const layout = sheetLayout([await shownAspect(file, opts.signal)], times.length);
+  const graph = selectedSheet(duration, times, origin, labels, layout, pictures ? [] : [...toneMap, ...fromLog, ...stillLook, ...await sheetColor(bin)]);
   const selectedInput = pictures
     ? [...FFMPEG_QUIET_ARGS, "-copyts", "-color_range", "pc", "-f", "nut", "-i", "pipe:0"] : args;
   const { stdout, stderr } = await runCapture(bin, [...selectedInput, "-map", "0:v:0", "-an", "-vf", pictures ? graph : shrinkFirst(opts.decoder, sheetSize, opening + graph),
     "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "-"], { ...optsIO, stdin: pictures });
-  return { ...sheetResult(stdout, stderr, times.length), changedFrames: changes?.length, ...!labels && { note: UNLABELLED_SHEET } };
+  return { ...sheetResult(stdout, stderr, layout), changedFrames: changes?.length, ...!labels && { note: UNLABELLED_SHEET } };
 }
 
 /**
@@ -273,19 +305,19 @@ async function seekSheet(file: string, range: TimeRange, opts: SheetOptions) {
 }
 
 /** Select the first displayed frame crossing each target and report its actual PTS. */
-function selectedSheet(duration: number, times: number[], origin: number, labels: boolean, toneMap: string[]) {
+function selectedSheet(duration: number, times: number[], origin: number, labels: boolean, layout: ReturnType<typeof sheetLayout>, toneMap: string[]) {
   const select = ["isnan(prev_t)", ...times.slice(1).map(t => {
     const threshold = Math.max(0, t - ROUNDED_TIME_SLACK).toFixed(6);
     return `lt(prev_t,${threshold})*gte(t,${threshold})`;
   })].join("+");
   return [`trim=duration=${duration}`, `select='${select}'`, "settb=AVTB",
-    `setpts=PTS+${origin}/TB`, "showinfo=checksum=0", tileSheet(times.length, labels, toneMap)].join(",");
+    `setpts=PTS+${origin}/TB`, "showinfo=checksum=0", tileSheet(times.length, labels, layout, toneMap)].join(",");
 }
 
-function sheetResult(picture: Buffer, log: string, count: number) {
+function sheetResult(picture: Buffer, log: string, { columns }: ReturnType<typeof sheetLayout>) {
   const timestamps = loggedPictureTimes(log, "showinfo");
   if (!picture.length || !timestamps.length) throw new Error("No video frame decoded in this window.");
-  return { timestamps, columns: Math.min(3, count), jpeg: picture.toString("base64") };
+  return { timestamps, columns, jpeg: picture.toString("base64") };
 }
 
 /** Where and when a picture changes over a window: what an activity sheet looks for, as numbers. */
@@ -398,15 +430,15 @@ export async function reviewWindow(file: string, range: TimeRange,
   const picture = scratch + ".jpg";
   // An audition fills the requested time with silence after a microphone ends. Level readings use the actual samples.
   const audio = opts.includeAudio ? scratch + ".pcm" : undefined;
-  const labels = await hasDrawtext();
+  const labels = await hasDrawtext(), layout = sheetLayout([await shownAspect(file, opts.signal)], times.length);
   try {
-    const sheet = ["-map", "0:v:0", "-an", "-vf", [...await colorInputFilters(file, opts), selectedSheet(duration, times, start, labels, await sheetColor())].join(","),
+    const sheet = ["-map", "0:v:0", "-an", "-vf", [...await colorInputFilters(file, opts), selectedSheet(duration, times, start, labels, layout, await sheetColor())].join(","),
       "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2", "-update", "1", picture];
     const { stdout, stderr } = await readReview(file, range, opts.signal, sheet, opts.audio, audio);
     // ffmpeg writes no picture when the window decodes no frame: sheetResult then says so instead of naming a temp file.
     const sheetPicture = readFile(picture).catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? Buffer.alloc(0) : Promise.reject(error));
     const [jpeg, audition] = await Promise.all([sheetPicture, audio && readFile(audio)]);
-    return { ...sheetResult(jpeg, stderr, times.length), events: reviewEvents(stderr, stdout, range, opts.origin),
+    return { ...sheetResult(jpeg, stderr, layout), events: reviewEvents(stderr, stdout, range, opts.origin),
       wav: audition ? wavFromPcm(audition) : undefined, ...!labels && { note: UNLABELLED_SHEET } };
   } finally { await Promise.all([removeTemporary(picture), audio && removeTemporary(audio)]); }
 }
