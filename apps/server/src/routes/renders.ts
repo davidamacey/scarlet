@@ -1,8 +1,8 @@
 import { resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { TRANSITION_RENDER_REVISION, effectKind, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, graphicFileStamp, isStillAsset, lutFileStamps, mediaFilePath, nativePictureKey, packFiles, parseRate, probeMedia, readsRangeInRgb, renderTimelineFrame, renderTimelineFrameFFmpeg, timelinePreviewDecoder, transitionPackStamps, webmAlpha, webmAlphaPacks, type CaptionFonts } from "@scarlet/render";
-import { clipEnd, intervalCandidates, isPlaybackWindow, pictureMedia, previewPixelHeight, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planTransitions, snapToFrame, timelineDuration, type MediaAsset, type Project, type Timeline, type TimeRange, type TransitionMotion } from "@scarlet/timeline";
+import { TRANSITION_RENDER_REVISION, effectKind, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, graphicFileStamp, isStillAsset, lutFileStamps, mediaFilePath, nativePictureKey, nestedTimeline, packFiles, played, parseRate, probeMedia, readsRangeInRgb, renderTimelineFrame, renderTimelineFrameFFmpeg, timelinePreviewDecoder, transitionPackStamps, webmAlpha, webmAlphaPacks, type CaptionFonts } from "@scarlet/render";
+import { clipEnd, intervalCandidates, isPlaybackWindow, pictureMedia, timelineMediaIds, previewPixelHeight, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planTransitions, snapToFrame, timelineDuration, type MediaAsset, type Project, type Timeline, type TimeRange, type TransitionMotion } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { fullRenderContext, RenderKind, RenderRequest, type Render, type WsEvent } from "@scarlet/shared";
@@ -10,6 +10,7 @@ import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { requestAttempt, requireProjectEditAttempt } from "../services/taskAttempt.js";
 import { badRequest, conflict, notFound } from "../errors.js";
+import { resolveTimeline, versionExists } from "../services/timeline.js";
 import { waitForRender, requestCutPlaybackFile, waitForPlayback } from "../services/playback.js";
 import { notePlayed } from "../services/playedFiles.js";
 import { serveFile } from "../files.js";
@@ -96,14 +97,19 @@ function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map
   const read = async (range: TimeRange) => {
     const files = new Set<string>();
     const visible = visibleIn(range);
+    const nested = new Map(visible.flatMap(({ clips }) => clips.flatMap(clip => {
+      const asset = clip.kind === "media" ? assets.get(clip.mediaId) : undefined, inside = nestedTimeline(asset);
+      return inside ? [[asset!.hash, inside] as const] : [];
+    })));
     for (const { clips } of visible) for (const clip of clips) {
-      for (const id of clip.kind === "media" ? pictureMedia(clip) : []) {
+      const inside = clip.kind === "media" ? nestedTimeline(assets.get(clip.mediaId)) : undefined;
+      for (const id of clip.kind === "media" ? [...pictureMedia(clip), ...inside ? timelineMediaIds(inside) : []] : []) {
         const file = paths.get(id);
         if (file) files.add(file);
       }
     }
     const frame = { ...timeline, tracks: visible };
-    const luts = lutFileStamps(frame, ctx.paths.media(project.id), ctx.paths.lutRoots);
+    const luts = lutFileStamps(frame, ctx.paths.media(project.id), ctx.paths.lutRoots, undefined, [...nested.values()]);
     const captions = captionInputs(ctx, project, frame, range, fontsNow());
     const stats = await statSourceFiles(files);
     const stamps = Array.from(stats, ([file, info]) => {
@@ -137,7 +143,7 @@ function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map
     return {
       layers,
       source: plainSourceFrame(visible, range, project, aligned),
-      dependencies: [...stamps, ...luts, ...(captions ? [captions] : []), ...(hasIphone ? ["iphone-srgb"] : []),
+      dependencies: [...stamps, ...luts, ...(nested.size ? [["compound", ...nested.keys()]] : []), ...(captions ? [captions] : []), ...(hasIphone ? ["iphone-srgb"] : []),
         // The window can still hold a still with thin lines in it.
         ...(rangeInRgb(visible) ? ["range-rows"] : [])],
       hasIphone,
@@ -196,17 +202,18 @@ export function renderRoutes(ctx: Ctx) {
   }
   function sampleVersion({ project, inputs, paths }: ReturnType<typeof frameProject>, version: string) {
     if (sampledTimeline?.projectId !== project.id || sampledTimeline.version !== version) {
-      sampledTimeline = ctx.repos.versions.get(project.id, version)?.timeline;
+      sampledTimeline = versionExists(ctx, project.id, version) ? resolveTimeline(ctx, project, version) : undefined;
       sampledDuration = sampledTimeline ? timelineDuration(sampledTimeline) : 0;
       sourcesAt = undefined;
     }
     const timeline = sampledTimeline;
     if (!timeline) return;
     if (sourcesAt?.projectInputs !== inputs) {
-      const { timeline: picture, motions } = planTransitions(timeline, new Map(project.media.map(asset => [asset.id, asset])), project.settings.fps);
+      const { project: read, timeline: plays } = played(project, timeline);
+      const { timeline: picture, motions } = planTransitions(plays, new Map(read.media.map(asset => [asset.id, asset])), project.settings.fps);
       // Join overlays can be active even when their owning clip hasn't started yet.
       const transitionsAt = intervalCandidates([...motions.values()].flat(), m => m.start, m => m.end);
-      sourcesAt = { projectInputs: inputs, ...frameSources(ctx, project, picture, paths), transitionsAt };
+      sourcesAt = { projectInputs: inputs, ...frameSources(ctx, read, picture, paths), transitionsAt };
     }
     return { timeline, ...sourcesAt };
   }
@@ -336,7 +343,7 @@ export function renderRoutes(ctx: Ctx) {
     const { times, urgent } = await jsonBody(c, z.object({ times: z.array(z.number().finite().nonnegative()).min(1).max(3), urgent: z.boolean().optional() }));
     const project = requireProjectHeader(ctx, c.req.param("id"));
     const version = c.req.param("version");
-    if (!ctx.repos.versions.exists(project.id, version)) throw notFound(`version ${version}`);
+    if (!versionExists(ctx, project.id, version)) throw notFound(`version ${version}`);
     if (project.mediaPaused) return c.body(null, 204);
     const ranges = new Set(times.map(time => {
       const range = ctx.renders.playbackRangeAt(project, version, time);
@@ -374,7 +381,8 @@ export function renderRoutes(ctx: Ctx) {
     const desired = await jsonBody(c, z.object({ start: seconds, end: seconds, urgent: z.boolean().optional() }));
     const project = requireProjectHeader(ctx, c.req.param("id"));
     const version = c.req.param("version");
-    const savedDuration = ctx.repos.versions.duration(project.id, version);
+    const savedDuration = ctx.repos.versions.duration(project.id, version) ??
+      (versionExists(ctx, project.id, version) ? timelineDuration(resolveTimeline(ctx, project, version)) : undefined);
     if (savedDuration === undefined) throw notFound(`version ${version}`);
     const fps = project.settings.fps;
     const duration = snapToFrame(savedDuration, fps);
@@ -457,7 +465,7 @@ export function renderRoutes(ctx: Ctx) {
       return ensureBranchHead(ctx, project.id, branch).head;
     }, "immediate")();
     const version = body.version && body.version !== "head" ? body.version : head;
-    if (version !== head && !ctx.repos.versions.exists(project.id, version)) throw notFound(`version ${version}`);
+    if (version !== head && !versionExists(ctx, project.id, version)) throw notFound(`version ${version}`);
     if ((body.kind === "segment" || body.kind === "playback") && !body.range) throw badRequest("range_required", "segment renders need a range");
     if (body.range && body.range.end <= body.range.start) throw badRequest("empty_range", "a render range must have a positive duration");
     const wait = c.req.query("wait") === "1";
@@ -479,8 +487,7 @@ export function renderRoutes(ctx: Ctx) {
       throw badRequest("invalid_hdr_preview", "HDR playback needs a full preview.");
     if (body.exportOptions && body.kind !== "export") throw badRequest("invalid_export_options", "Use an export render for custom output settings.");
     if (body.kind === "export" && body.range) {
-      const timeline = ctx.repos.versions.get(project.id, version)?.timeline;
-      if (!timeline) throw notFound("timeline version");
+      const timeline = resolveTimeline(ctx, project, version);
       const fps = project.settings.fps;
       const start = snapToFrame(body.range.start, fps);
       const end = snapToFrame(body.range.end, fps);

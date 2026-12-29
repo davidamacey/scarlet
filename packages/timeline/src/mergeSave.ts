@@ -13,7 +13,7 @@ import { sameJson as equal, stableStringify } from "./ids.js";
 import { intervalCandidates } from "./intervals.js";
 import { changedSpots, rangesOverlapWithin } from "./changedSpots.js";
 import { cutSliverLimit } from "./cutJoins.js";
-import { conflict, HistoryConflict, mergeFields, mergeItems } from "./mergeItems.js";
+import { conflict, HistoryConflict, mergeCompounds, mergeFields, mergeItems } from "./mergeItems.js";
 import { applyOps, OpError, splitClip, type TimelineOp } from "./ops.js";
 import type { TimeRange } from "./schemaBase.js";
 import { clipEnd, mainFootage, mergeRanges, sourceAt, subtractRanges, timelineDuration, uniqueId } from "./time.js";
@@ -249,7 +249,9 @@ function mergeInPlace(base: Timeline, next: Timeline, onto: Timeline, fps: numbe
       ontoIds.add(nextTrack.id);
     }
   }
-  const merged = mergeFields(base, next, onto, "timeline", ["tracks", "markers", "version", "parent", "createdAt"]);
+  const merged = {
+    ...mergeFields(base, next, onto, "timeline", ["tracks", "markers", "compounds", "version", "parent", "createdAt"]), ...mergeCompounds(base, next, onto),
+  };
   merged.markers = [...mergeItems(base.markers, next.markers, onto.markers, (a, b, c) => mergeFields(a, b, c, a.id))].sort((a, b) => a.time - b.time);
   merged.tracks = mergeItems(base.tracks, named, ontoTracks, (a, b, c) => ({
     ...mergeFields(a, b, c, a.id, ["clips"]),

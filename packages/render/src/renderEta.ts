@@ -6,6 +6,7 @@
  * complexity, calibrates the complexity multiplier online as segments complete, and
  * blends cumulative and recent sliding-window pace with zero-lag decay smoothing.
  */
+import { nestedTimeline } from "./compound.js";
 import type { MediaAsset, Timeline, TimeRange, TransitionPlan } from "@scarlet/timeline";
 import { hasVisibleCaptions } from "./captionCues.js";
 import { effectKind } from "./effects.js";
@@ -83,6 +84,7 @@ export function segmentComplexity(
   let heavyEffectCount = 0;
   let lightEffectCount = 0;
   let hasColorSpacePass = false;
+  let drawnFirst = 0;
 
   for (const track of part.tracks) {
     if (track.kind !== "video" || track.hidden) continue;
@@ -115,6 +117,8 @@ export function segmentComplexity(
         mediaClipCount++;
         const asset = media.get(clip.mediaId);
         if (asset?.hasAlpha) hasAlphaOrBlend = true;
+        // A compound clip with something set on it is a picture of its own to finish before this one.
+        if (nestedTimeline(asset)) drawnFirst++;
         if (hasAnimatedTransform(clip) || usesExtendedMotion(clip)) hasAnimated = true;
         if (clip.reverse || clip.speedKeyframes?.length) hasReverseOrRamp = true;
         if (clip.speed > maxSpeed) maxSpeed = clip.speed;
@@ -145,6 +149,7 @@ export function segmentComplexity(
   if (heavyEffectCount > 0) filterExcess += Math.min(1.05, heavyEffectCount * 0.35);
   if (lightEffectCount > 0) filterExcess += Math.min(0.36, lightEffectCount * 0.12);
   if (hasColorSpacePass) filterExcess += 0.25;
+  if (drawnFirst > 0) filterExcess += Math.min(2, drawnFirst);
 
   let chromeCaptionExcess = 0;
   if (hasVisibleCaptions(part, range, opts.fps, opts.sampleRate ?? 48_000)) {

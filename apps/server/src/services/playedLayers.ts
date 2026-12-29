@@ -5,7 +5,7 @@
  */
 import { effectKind, isAudibleClip } from "@scarlet/render";
 import {
-  clipRange, eased, firstIndex, intervalCandidates, opacityAt, pictureOrder, sourceAt, stableStringify, timelineDuration, transitionAt, volumeDbAt, clipEnd,
+  asPlayed, clipRange, eased, firstIndex, intervalCandidates, opacityAt, pictureOrder, sourceAt, stableStringify, timelineDuration, transitionAt, volumeDbAt, clipEnd,
   type AdjustmentClip, type Clip, type ColorClip, type Effect, type KeyframeEase, type MediaAsset, type MediaClip, type Timeline, type TimeRange, type Track,
 } from "@scarlet/timeline";
 
@@ -118,7 +118,9 @@ function caption(clip: Extract<Clip, { kind: "caption" }>, track: Track): Played
   };
 }
 
+/** A compound clip is the clips inside it, or where it is a picture of its own, one that is another with every change inside. */
 export function readLayers(timeline: Timeline, library: LibraryMedia = new Map()): LayerReading {
+  timeline = asPlayed(timeline);
   const duration = timelineDuration(timeline);
   const tracks = timeline.tracks.map(track => ({ track, near: intervalCandidates(pictureOrder(track.clips), c => c.timelineIn, clipEnd) }));
   const edges = [0, duration];

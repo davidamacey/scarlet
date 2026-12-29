@@ -660,7 +660,7 @@ export class MockClient implements ScarletApi {
     const viewed = appliedReviewChange(change);
     const a = this.store.db.timelines[viewed.fromVersion];
     const b = this.store.db.timelines[viewed.toVersion];
-    const diff = a && b ? diffTimelines(a, b, this.store.projectById(change.projectId).settings.fps) : { clips: [], tracks: [], markersChanged: false, timelineFieldsChanged: [], ranges: [], beforeRanges: [], spots: [], durationBefore: 0, durationAfter: 0 };
+    const diff = a && b ? diffTimelines(a, b, this.store.projectById(change.projectId).settings.fps) : { clips: [], tracks: [], markersChanged: false, timelineFieldsChanged: [], ranges: [], beforeRanges: [], spots: [], compoundsChanged: [], durationBefore: 0, durationAfter: 0 };
     return this.latency({ change, diff }, 200);
   }
   async saveCutChoices(changeId: string, body: { choices: Array<{ index: number; choice: "cut" | "keep" }>; applyWhenDone?: boolean }) {

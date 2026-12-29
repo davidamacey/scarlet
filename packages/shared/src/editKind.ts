@@ -673,8 +673,13 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
         });
         return addedClips.length ? addedClips : [{ facet: "neutral" }];
       }
-      case "splitClip": case "removeTrack":
+      case "splitClip": case "removeTrack": case "makeCompound": case "breakCompound":
         return [{ facet: "neutral" }];
+      case "editCompound": {
+        // Its own times are the inside's. In the video, it is wherever a clip plays it.
+        const shows = (after ?? before)?.tracks.flatMap(t => t.clips).filter(c => c.kind === "media" && c.mediaId === op.compoundId) ?? [];
+        return shows.length ? shows.map(clip => ({ facet: "other" as const, range: range(clip), clipId: clip.id })) : [{ facet: "neutral" }];
+      }
       case "addMarker": case "updateMarker": {
         // A marker added or changed is left on the timeline, at its point or across its span. One marked resolved asks nothing more.
         const patch = op.op === "addMarker" ? op.marker as MarkerFields | undefined

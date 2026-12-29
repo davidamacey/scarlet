@@ -30,6 +30,7 @@ import {
   type JoinFades,
   type Timeline,
   type TimeRange,
+  isCompoundId, splitOpenedVersion, tracksHeld,
 } from "@scarlet/timeline";
 import type { Ctx } from "../../context.js";
 import { now } from "../../db.js";
@@ -82,7 +83,7 @@ function enabledLutEffects(timeline: Timeline): Array<{ file?: string; interp?: 
       out.push({ file, interp: p.interp });
     }
   };
-  for (const track of timeline.tracks) {
+  for (const track of tracksHeld(timeline)) {
     collect(track.effects);
     for (const clip of track.clips) if ("effects" in clip) collect(clip.effects);
   }
@@ -123,15 +124,16 @@ function assertLutsExist(ctx: Ctx, projectId: string, next: Timeline, base: Time
 
 function assertMediaExists(ctx: Ctx, timeline: Timeline, base: Timeline) {
   const clips = new Map<string, string>();
-  for (const track of timeline.tracks) for (const clip of track.clips) {
-    if (clip.kind === "media") for (const id of pictureMedia(clip)) if (!clips.has(id)) clips.set(id, clip.id);
+  // What a compound clip holds is checked as the timeline is saved (`compoundIssue`).
+  for (const track of tracksHeld(timeline)) for (const clip of track.clips) {
+    if (clip.kind === "media") for (const id of pictureMedia(clip)) if (!clips.has(id) && !isCompoundId(id)) clips.set(id, clip.id);
   }
   if (!clips.size) return;
   const gone = ctx.db.prepare(`SELECT src.value AS id, m.removed_at AS removed FROM json_each(?) src
     LEFT JOIN media m ON m.id = src.value AND m.project_id = ? WHERE m.id IS NULL OR m.removed_at IS NOT NULL ORDER BY src.key`)
     .all(JSON.stringify([...clips.keys()]), timeline.projectId) as { id: string; removed: string | null }[];
   // A video that already plays a removed file can still be edited.
-  const missing = gone.find(m => !m.removed || !base.tracks.some(t => t.clips.some(c => c.kind === "media" && pictureMedia(c).includes(m.id))));
+  const missing = gone.find(m => !m.removed || !tracksHeld(base).some(t => t.clips.some(c => c.kind === "media" && pictureMedia(c).includes(m.id))));
   if (missing) {
     const clipId = clips.get(missing.id)!;
     if (missing.removed) throw badRequest("media_removed", "This file was removed. Restore it in Media to use it again.", { clipId, mediaId: missing.id });
@@ -342,6 +344,8 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
   if (body.branch && body.fromVersion && body.fromVersion !== project.head)
     throw conflict("mix_changed", "This mix changed. Read its current version and try again.");
   const fromVersion = body.fromVersion ?? project.head;
+  if (fromVersion && splitOpenedVersion(fromVersion).compoundId)
+    throw badRequest("opened_compound", "A compound clip is edited in the video that holds it: send editCompound with that video's version.");
   const base = resolveTimeline(ctx, project, fromVersion);
   if (body.framingReads?.length) checkFramingReads(ctx, project, base, body.framingReads);
   // The model is given a style's files by their full path, which nothing but this library can follow.

@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { clipEnd, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { FFMPEG_BASE_ARGS, hardwarePictureTimeout, LOCAL_MEDIA_INPUT, resolveFfmpeg, resolveFfprobe, runCapture } from "./exec.js";
 import { frameOptions, JPEG_COLOR, type TimelineFrameInputs } from "./frame.js";
+import { played } from "./compound.js";
 import { buildFilterGraph, type FilterGraph, type GraphOptions } from "./graph.js";
 import { parseRate, probeMedia } from "./probe.js";
 import { withTempDir } from "./segmentUtils.js";
@@ -30,6 +31,7 @@ function onlyClip(project: Project, timeline: Timeline, { start, end }: TimeRang
  * the first and the last of them, by index. Nothing is opened to tell, so asking costs a page that has none no time.
  */
 export function consecutiveFrameRuns(project: Project, timeline: Timeline, ranges: TimeRange[]): Array<[first: number, last: number]> {
+  ({ project, timeline } = played(project, timeline));
   const { fps } = project.settings, runs: Array<[number, number]> = [];
   let first = 0, clip: string | undefined;
   ranges.forEach((range, i) => {

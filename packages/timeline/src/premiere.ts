@@ -3,6 +3,7 @@
  * Source timecode belongs to the file. Both sides of the cut use the same file-relative
  * in/out points and absolute sequence boundaries, even when the two frame rates differ.
  */
+import { withoutCompounds } from "./compoundExport.js";
 import { plays } from "./audible.js";
 import { exactRate, holdsInFootage, isRetimed, PREMIERE_CHANNEL_LIMIT, retimeMap, type ExactRate, type HandoffSource } from "./handoff.js";
 import { trackLayers } from "./otio.js";
@@ -133,6 +134,7 @@ function audioLevels(clip: MediaClip, cut: Cut) {
 export function toPremiereXml(project: Project, timeline: Timeline, sources: Map<string, HandoffSource>,
   colorStills = new Map<string, HandoffSource>(), freezes = new Map<string, HandoffSource>(), processed?: HandoffSource,
   mixName?: string): string {
+  timeline = withoutCompounds(timeline).timeline;
   const { width, height, fps, sampleRate } = project.settings;
   const rate = exactRate(fps).rate;
   const assets = new Map(project.media.map(asset => [asset.id, asset]));

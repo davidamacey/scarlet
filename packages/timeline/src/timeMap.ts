@@ -7,6 +7,7 @@ import { plays } from "./audible.js";
 import { sameJson } from "./ids.js";
 import { MAX_PICTURE_OFFSET } from "./pictureSync.js";
 import { straightenJoinFades } from "./putBack.js";
+import { flattened } from "./compoundPlay.js";
 import { indexOf, isSettled, reading, readingBetween } from "./settled.js";
 
 export const REBASE_EPS = 1e-6;
@@ -203,7 +204,7 @@ export function unplayedRanges(before: Timeline, after: Timeline, fps = 30): Tim
 /** What a version plays with the fades at its joins straightened, and how far. */
 function straightened(tl: Timeline, fps: number) {
   return indexOf(tl, `straightened ${fps}`, () => {
-    const straight: Timeline = { ...tl, tracks: straightenJoinFades(tl, fps) };
+    const flat = flattened(tl), straight: Timeline = { ...flat, tracks: straightenJoinFades(flat, fps) };
     return { placed: activeMedia(straight), end: activeDuration(straight), sync: pictureSyncOffsets(straight) };
   });
 }
@@ -233,7 +234,7 @@ function straightFootage(tl: Timeline, fps: number) {
 }
 
 function readUnplayed(before: Timeline, after: Timeline, fps: number): TimeRange[] {
-  if (sameTracks(before, after)) return [];
+  if (sameTracks(before, after) && sameJson(before.compounds ?? [], after.compounds ?? [])) return [];
   const halfFrame = 0.5 / fps;
   const { placed: beforePlaced, end: beforeEnd, sync: syncBefore } = straightened(before, fps);
   if (beforeEnd <= REBASE_EPS) return [];
@@ -516,6 +517,9 @@ function playedAt(b: Timeline, fps: number) {
 }
 
 export function sourceTimeMap(a: Timeline, b: Timeline, fps: number): TimeMap {
+  // Footage in a compound clip plays where the clip shows it.
+  a = flattened(a);
+  b = flattened(b);
   const halfFrame = 0.5 / fps;
   const from = playedFrom(a);
   const { sync: syncB, clips: toClips } = playedAt(b, fps);

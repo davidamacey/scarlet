@@ -7,12 +7,13 @@ import fs from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { clipEnd, firstIndex, planSegments, stableStringify, timelineDuration } from "@scarlet/timeline";
+import { clipEnd, firstIndex, flattened, planSegments, stableStringify, timelineDuration } from "@scarlet/timeline";
 import type { Clip, Effect, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track } from "@scarlet/timeline";
 import { openedOnGap } from "./audioSeek.js";
 import { audioEffectDelay, effectFilters, hasRevisedSound } from "./effects.js";
 import { BEST_AUDIO_BITRATE, COMPRESSED_AUDIO_BITRATE, PROGRAM_AUDIO_BITRATE } from "./encoder.js";
 import { fnum, logElapsed, logReason, logRender, machineBusy, resolveFfprobe, runCapture, runFfmpeg, sampleCount, withStreamInfoFallback } from "./exec.js";
+import { played } from "./compound.js";
 import { buildFilterGraph } from "./graph.js";
 import { clipPlacement } from "./graphTransform.js";
 import {
@@ -83,7 +84,7 @@ function audioMixPlan(project: Project, timeline: Timeline, range: TimeRange, ca
     ...(headroom ? [{ headroom: HEADROOM }] : []),
   ]));
   const file = path.join(cacheDir, output + "-" + key + ".m4a");
-  return { timeline, range, samples, codec, bitrate, file, trim, output, section, joined, headroom };
+  return { timeline, range, samples, codec, bitrate, file, trim, output, section, joined, headroom, cacheDir };
 }
 
 /** The same mix before lossy encoding, with RF64 available for programs over 4 GiB. */
@@ -136,7 +137,7 @@ async function writeMix(project: Project, plan: ReturnType<typeof audioMixPlan>,
     const audioFilter = trim ? `atrim=start_sample=${trim.skip}:end_sample=${trim.skip + trim.samples},${clock}${encoded}`
       : plan.output === "program" ? sampleClock + encoded : plan.headroom ? `volume=${1 / HEADROOM}` : undefined;
     const graph = await buildFilterGraph(project, timeline, range, { ...opts, indexedInputs: opts.indexedInputs ?? true,
-      audioOnly: true, pictureOnly: false, audioSamples: samples, audioJoined: plan.joined, audioFilter, sectionClock: section });
+      audioOnly: true, pictureOnly: false, audioSamples: samples, audioJoined: plan.joined, audioFilter, sectionClock: section, soundCacheDir: plan.cacheDir });
     try {
       if (plan.output === "program" && await encodeSideBySide({ play: graph.args }, trim?.samples ?? samples, project, plan.bitrate, opts.tempDir, temp, opts)) {
         await publishRenderFile(temp, file, "cache", opts.signal);
@@ -161,7 +162,7 @@ const countClips = (timeline: Timeline) => timeline.tracks.reduce((n, track) => 
  * in the video, and only a section starts or ends inside it (`clipSoundRevision`, `HEADROOM`).
  */
 export function joinedSoundRevised(timeline: Timeline, media: Map<string, MediaAsset>): boolean {
-  const audible = audibleTimeline(timeline, media);
+  const audible = audibleTimeline(flattened(timeline), media);
   return countClips(audible) > 16 && (masterSoundEffects(timeline).length > 0 || audible.tracks.some(track =>
     track.clips.some(clip => clip.kind === "media" && (isStretched(clip) || openedOnGap(media.get(clip.mediaId))))));
 }
@@ -364,6 +365,7 @@ async function withPreviewSound(project: Project, timeline: Timeline, range: Tim
 
 /** Each original sample is mixed once. One continuous AAC encode keeps priming out of the joins. */
 export async function renderProgramAudio(project: Project, timeline: Timeline, cacheDir: string, opts: ProgramAudioOptions): Promise<string> {
+  ({ project, timeline } = played(project, timeline));
   const { sampleRate } = project.settings;
   // A partial export needs both the release before it and any lookahead after it, just like playback.
   const whole = wholeVideo(project, timeline);
@@ -440,6 +442,7 @@ async function mixProgram(project: Project, timeline: Timeline, cacheDir: string
 /** The independent lossless soundtrack for a playback section. Give the whole mix its surrounding
  * samples here. Individual clip and track effects get their own history in the graph, also on export. */
 export async function renderSectionSound(project: Project, timeline: Timeline, range: TimeRange, cacheDir: string, opts: ProgramAudioOptions): Promise<string> {
+  ({ project, timeline } = played(project, timeline));
   const { sampleRate } = project.settings;
   const start = Math.round(range.start * sampleRate), end = Math.round(range.end * sampleRate);
   const masterEffects = masterSoundEffects(timeline);
@@ -476,6 +479,7 @@ export function resolveLoudness(
   opts: RenderOptions,
   activeRange?: TimeRange,
 ): Promise<Timeline> {
+  ({ project, timeline } = played(project, timeline));
   return applyLevels(project, timeline, cacheDir, activeRange, opts);
 }
 
@@ -509,6 +513,7 @@ const missingLevel = Symbol("loudness not measured yet");
 
 /** Follow the same dependencies as an export, stopping at the first missing measurement without starting an encoder. */
 export async function loudnessReady(project: Project, timeline: Timeline, cacheDir: string): Promise<boolean> {
+  ({ project, timeline } = played(project, timeline));
   try {
     await applyLevels(project, timeline, cacheDir, undefined, "check");
     return true;
@@ -694,7 +699,7 @@ async function measure(project: Project, audible: Timeline, range: TimeRange, du
   const ebur128 = "ebur128=framelog=quiet";
   let stderr: string;
   if (countClips(audible) <= 16) {
-    const graph = await buildFilterGraph(project, audible, range, { ...opts, indexedInputs: opts.indexedInputs ?? true, audioOnly: true, pictureOnly: false, audioSamples: samples, audioFilter: ebur128 });
+    const graph = await buildFilterGraph(project, audible, range, { ...opts, indexedInputs: opts.indexedInputs ?? true, audioOnly: true, pictureOnly: false, audioSamples: samples, audioFilter: ebur128, soundCacheDir: cacheDir });
     try {
       ({ stderr } = await withStreamInfoFallback([...loud, ...graph.args, "-f", "null", "-"], opts.signal,
         args => runFfmpeg(args, { ffmpegPath: opts.ffmpegPath, signal: opts.signal })));

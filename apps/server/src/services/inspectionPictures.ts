@@ -3,7 +3,7 @@ import {
   resolveFfmpeg, ROUNDED_TIME_SLACK, runCapture, sampleTimes, sheetScale, snapRange, type GraphOptions,
 } from "@scarlet/render";
 import type { InspectionWindow } from "@scarlet/shared";
-import { clipEnd, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { clipEnd, clipMediaIds, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { clip, throttledLog } from "../logText.js";
 import { AnalysisCache } from "./analysisCache.js";
@@ -107,7 +107,10 @@ export function inspectionPictures(ctx: Ctx) {
               hasIphone = true;
               if (clip.transitionIn || clip.transform || clip.mask || clip.subjectMask || clip.opacity !== 1 || clip.videoFadeIn || clip.videoFadeOut ||
                   (clip.blendMode && clip.blendMode !== "normal") || clip.keyframes?.length) onlyIphone = false;
-            } else onlyIphone = false;
+            } else {
+              onlyIphone = false;
+              if (clip.kind === "media" && clipMediaIds(timeline, clip).some(id => iphoneIds.has(id))) hasIphone = true;
+            }
           }
         }
         if (!hasIphone) onlyIphone = false;

@@ -50,6 +50,16 @@ describe("telling what an applied edit did", () => {
       .toMatchObject({ kinds: ["other"], markers: [true] });
   });
 
+  it("says a change inside a compound clip is where that clip plays, and that making or taking one apart changes nothing seen", () => {
+    const make = { op: "makeCompound", clipIds: [shot.id], compoundId: "compound_a", clipId: "group", name: "Opening" } as TimelineOp;
+    const before = applyOps(base, [make]);
+    expect(editKinds(change([make as never]), [one], { before: base, after: before })).toEqual(["other"]);
+    expect(classifyEdits(change([make as never, { op: "updateClip", clipId: shot.id, patch: { volume: 0.8 } }]), [one], { before: base })).toMatchObject({ kinds: ["audio"] });
+    const edit = { op: "editCompound", compoundId: "compound_a", ops: [{ op: "updateClip", clipId: shot.id, patch: { volume: 0.5 } }] } as TimelineOp;
+    const apart = { start: 200, end: 210 };
+    expect(editKinds(change([edit as never, { op: "updateClip", clipId: "x", patch: { volume: 0.8 } }]), [one, apart], { before, after: applyOps(before, [edit]) })[0]).toBe("other");
+  });
+
   it("names a ripple delete a cut and a ripple insert a restore", () => {
     expect(editKinds(change([{ op: "rippleDelete", start: 10, end: 12 }]), [one])).toEqual(["cut"]);
     expect(editKinds(change([{ op: "rippleInsertGap", at: 10, duration: 1.2 },

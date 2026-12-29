@@ -10,6 +10,7 @@ import type { MediaAsset, Project, ProjectSettings, Timeline, TimeRange } from "
 import { chipWatch } from "./chipWatch.js";
 import { FfmpegError, even, failureReason, machineBusy, rateArg, runFfmpeg, sampleCount, threadedAvcPreview, withStreamInfoFallback } from "./exec.js";
 import type { FontOptions } from "./fonts.js";
+import { played } from "./compound.js";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
 import type { CaptionRendererMode } from "./chromeCaptions.js";
 import { gradedCameraCut } from "./nativePlan.js";
@@ -167,6 +168,7 @@ function previewClock(settings: ProjectSettings) {
 
 /** The sound of a standalone preview, including its frame rounding, surrounding mix and AAC encoder delay. */
 export async function renderRangeAudio(project: Project, timeline: Timeline, range: TimeRange, output: string, opts: RenderOptions) {
+  ({ project, timeline } = played(project, timeline));
   const settings = project.settings;
   const snapped = snapRange(range, settings.fps);
   const graph = await buildFilterGraph(project, timeline, snapped, {
@@ -196,6 +198,7 @@ export async function renderRange(
   output: string,
   opts: RenderOptions,
 ): Promise<RenderResult> {
+  ({ project, timeline } = played(project, timeline));
   const settings = project.settings;
   const quality = opts.quality ?? "preview";
   const snapped = snapRange(range, settings.fps);

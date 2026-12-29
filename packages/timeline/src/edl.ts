@@ -7,6 +7,7 @@
  * the top.
  */
 import { plays } from "./audible.js";
+import { withoutCompounds } from "./compoundExport.js";
 import {
   exactRate, framesTimecode, isDropFrameRate, recordingRate, type ExactRate, type HandoffSource,
 } from "./handoff.js";
@@ -38,6 +39,8 @@ export function toEdl(project: Project, timeline: Timeline, sources: ReadonlyMap
   colorStills: ReadonlyMap<string, HandoffSource> = new Map(),
   /** The mix it is exported for, which titles it in place of the timeline's own name: mixes can share a version. */
   opts: { mixName?: string } = {}): string {
+  const whole = withoutCompounds(timeline);
+  timeline = whole.timeline;
   const rate = exactRate(project.settings.fps).rate, fps = rate.num / rate.den;
   const recordDrop = isDropFrameRate(rate);
   const frameOf = (seconds: number) => wholeFrame(seconds * fps);
@@ -65,7 +68,7 @@ export function toEdl(project: Project, timeline: Timeline, sources: ReadonlyMap
       speed: still ? 1 : clip.freezeFrame ? 0 : clip.reverse ? -average : average };
   };
 
-  const missing: string[] = [];
+  const missing: string[] = whole.losses.filter(loss => /without its|left out/.test(loss.what)).map(loss => loss.what);
   const pictureTracks = timeline.tracks.filter(t => t.kind === "video" && !t.hidden && t.clips.length);
   const soundTracks = timeline.tracks.filter(t => t.kind === "audio" && !t.muted && t.clips.length);
   const layers = (track: Track) => trackLayers(track.clips, false, track.kind === "audio").filter(lane => lane.length);

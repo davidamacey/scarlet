@@ -1,5 +1,5 @@
 import { hasLoudnessEffects, isAudibleClip, isLoudnessEffect, loudnessReady, resolveLoudness } from "@scarlet/render";
-import { stableStringify, type Project, type Timeline } from "@scarlet/timeline";
+import { clipMediaIds, flattened, stableStringify, type Project, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { cacheInputs } from "../render/scarletRender.js";
 import { errorMessage, rememberLast } from "../util.js";
@@ -17,6 +17,7 @@ const RETRY_MAX_MS = 30 * 60_000;
 /** Readiness spans the whole stream, but only recordings feeding a loudness measurement
  * need their file stamps checked. A silent picture on another drive can stay asleep. */
 function measuredSources(project: Project, timeline: Timeline) {
+  timeline = flattened(timeline);
   const media = new Map(project.media.map(asset => [asset.id, asset]));
   const master = timeline.audioEffects?.some(isLoudnessEffect);
   const used = new Set<string>();
@@ -24,7 +25,7 @@ function measuredSources(project: Project, timeline: Timeline) {
     if (track.kind === "caption" || track.muted) continue;
     const wholeTrack = master || track.effects?.some(isLoudnessEffect);
     for (const clip of track.clips) {
-      if (isAudibleClip(clip, media) && (wholeTrack || clip.effects.some(isLoudnessEffect))) used.add(clip.mediaId);
+      if (isAudibleClip(clip, media) && (wholeTrack || clip.effects.some(isLoudnessEffect))) for (const id of clipMediaIds(timeline, clip)) used.add(id);
     }
   }
   return used;

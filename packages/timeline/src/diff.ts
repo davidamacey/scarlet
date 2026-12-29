@@ -8,6 +8,7 @@ import type { Clip, Timeline, Track } from "./timelineSchema.js";
 import { clipEnd, pictureOrder, timelineDuration } from "./time.js";
 import { changedSpots, type ChangedSpot } from "./rebase.js";
 import { sameJson } from "./ids.js";
+import { findCompound } from "./compoundClips.js";
 
 export type ClipDiff =
   | { type: "added"; trackId: string; clip: Clip }
@@ -25,6 +26,8 @@ export interface TimelineDiff {
   tracks: TrackDiff[];
   markersChanged: boolean;
   timelineFieldsChanged: string[];
+  /** The names of the compound clips that something changed inside. */
+  compoundsChanged: string[];
   /** Merged ranges on the *after* timeline where something looks or sounds different. */
   ranges: TimeRange[];
   /** The matching ranges on the *before* timeline, index for index with `ranges`. */
@@ -106,8 +109,8 @@ export function diffTimelines(before: Timeline, after: Timeline, fps = 30): Time
   for (const [id, t] of tb) if (!ta.has(id)) tracks.push({ type: "trackAdded", track: t });
 
   const markersChanged = !sameJson(before.markers, after.markers);
-  const { tracks: _t1, markers: _m1, version: _v1, parent: _p1, createdAt: _c1, ...fa } = before;
-  const { tracks: _t2, markers: _m2, version: _v2, parent: _p2, createdAt: _c2, ...fb } = after;
+  const { tracks: _t1, markers: _m1, compounds: _i1, version: _v1, parent: _p1, createdAt: _c1, ...fa } = before;
+  const { tracks: _t2, markers: _m2, compounds: _i2, version: _v2, parent: _p2, createdAt: _c2, ...fb } = after;
   const timelineFieldsChanged = changedFields(fa as Record<string, unknown>, fb as Record<string, unknown>);
 
   const durationBefore = timelineDuration(before);
@@ -120,6 +123,10 @@ export function diffTimelines(before: Timeline, after: Timeline, fps = 30): Time
     tracks,
     markersChanged,
     timelineFieldsChanged,
+    compoundsChanged: (after.compounds ?? []).filter(c => {
+      const was = findCompound(before, c.id);
+      return was && !sameJson(was, c);
+    }).map(c => c.name),
     ranges: spots.map((s) => s.after),
     beforeRanges: spots.map((s) => s.before),
     spots,
@@ -170,6 +177,7 @@ export function describeDiff(
     else out.push(`Changed ${t.fields.join(", ")} on track ${t.trackId}`);
   }
   for (const field of d.timelineFieldsChanged) out.push(`Changed timeline ${field}`);
+  for (const compound of d.compoundsChanged) out.push(`Changed what is inside the compound clip “${compound}”`);
   if (d.markersChanged) out.push("Markers changed");
   if (d.durationBefore !== d.durationAfter) {
     out.push(`Duration ${fmt(d.durationBefore)} → ${fmt(d.durationAfter)}`);

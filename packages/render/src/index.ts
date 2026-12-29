@@ -42,3 +42,4 @@ export * from "./pngMeta.js";
 export { hasVisibleCaptions } from "./captionCues.js";
 export * from "./chromeCaptions.js";
 export { isAllowedPublicRequestUrl, isForbiddenHostname, isPublicIp, pinnedTo, resolvePublicHost, startPublicWebProxy, type PublicWebProxy } from "./publicWebProxy.js";
+export { nestedTimeline, played } from "./compound.js";

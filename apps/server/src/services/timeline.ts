@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { clipMutations, type ClipMutations, type ReviewVersionReader } from "@scarlet/shared";
-import { AddMarkerOp, contentHash, emptyTimeline, sameContent, stableStringify, Id, WritableTimeline, type Author, type Change, type Marker, type Project, type Timeline } from "@scarlet/timeline";
+import { AddMarkerOp, compoundTimeline, contentHash, emptyTimeline, findCompound, reading, sameContent, settle, splitOpenedVersion, stableStringify, Id, WritableTimeline, type Author, type Change, type Marker, type Project, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, notFound } from "../errors.js";
@@ -93,8 +93,28 @@ export function sharedTimeline(ctx: Ctx, timeline: Timeline): Timeline {
   return sharedVersions(ctx.repos.versions, timeline.projectId)(timeline.version) ?? timeline;
 }
 
-/** Resolve "head" / a version id / undefined to a timeline. No head → emptyTimeline. */
+/** Whether a version can be read: a stored one, or a compound clip of one opened as a timeline of its own. */
+export function versionExists(ctx: Ctx, projectId: string, version: string): boolean {
+  const { version: stored, compoundId } = splitOpenedVersion(version);
+  if (!ctx.repos.versions.exists(projectId, stored)) return false;
+  return !compoundId || !!findCompound(ctx.repos.versions.get(projectId, stored)!.timeline, compoundId);
+}
+
+/**
+ * Resolve "head" / a version id / undefined to a timeline. No head → emptyTimeline. A version followed by a compound
+ * clip's definition (`openedVersion`) is what that holds, to be looked at: only the whole timeline is edited.
+ */
 export function resolveTimeline(ctx: Ctx, project: Pick<Project, "id" | "head">, version?: string | null): Timeline {
+  const { version: stored, compoundId } = splitOpenedVersion(version ?? "");
+  if (compoundId) {
+    const timeline = sharedTimeline(ctx, resolveTimeline(ctx, project, stored));
+    const opened = reading(timeline, `opened ${compoundId}`, () => {
+      const inside = compoundTimeline(timeline, compoundId);
+      return inside && settle(inside);
+    });
+    if (!opened) throw notFound(`compound clip ${compoundId}`);
+    return opened;
+  }
   const v = !version || version === "head" ? project.head : version;
   if (!v) {
     if (version && version !== "head") throw notFound(`version ${version}`);

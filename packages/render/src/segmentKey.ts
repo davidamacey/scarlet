@@ -4,7 +4,8 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import path from "node:path";
-import { asHeard, clipEnd, hasEffectKeys, isBlankCaption, mediaSourceWindow, pictureOrder, previewPixelHeight, sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
+import { nestedTimeline, played } from "./compound.js";
+import { asHeard, clipEnd, hasEffectKeys, isBlankCaption, mediaSourceWindow, pictureOrder, previewPixelHeight, sha256, SOURCE_PREVIEW_SECONDS, stableStringify, tracksPlayed } from "@scarlet/timeline";
 import type { Clip, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track, TransitionPlan } from "@scarlet/timeline";
 import { audioEffectDelay, effectKind, hasColorBalance, hasPixelSizedEffect, hasRevisedRegion, hasRevisedSound, lutName } from "./effects.js";
 import { captionCues } from "./captionCues.js";
@@ -104,6 +105,7 @@ export interface SegmentInfo {
  * version windows where it could have selected one with a different origin. */
 export function usesRevisedProxyClock(project: Project, timeline: Timeline, range: TimeRange, height?: number,
   assets = new Map(project.media.map(asset => [asset.id, asset]))): boolean {
+  timeline = played(project, timeline).timeline;
   const size = outputSize(project.settings, "preview", height);
   return timeline.tracks.some(track => track.kind === "video" && !track.hidden && track.clips.some(clip => {
     if (clip.kind !== "media" || clip.enabled === false) return false;
@@ -421,8 +423,11 @@ export function segmentKey(
   media = new Map(project.media.map(asset => [asset.id, asset])),
   legacyTransitions = false,
 ): string {
+  const read = played(project, timeline);
+  if (read.project !== project) media = new Map([...media, ...read.project.media.filter(asset => nestedTimeline(asset)).map(asset => [asset.id, asset] as const)]);
+  project = read.project;
   // As the graph hears it: a track's solo, level and pan are its tracks' mutes, its clips' volume and a pan effect.
-  timeline = asHeard(timeline);
+  timeline = asHeard(read.timeline);
   // As the graph draws it: transitions add layers around their joins and move the clips either side.
   const transitions = planTransitions(timeline, media, project.settings.fps);
   const format = typeof quality === "string" ? { quality } : quality;
@@ -513,8 +518,11 @@ export function pictureTimeline(project: Project, timeline: Timeline): Timeline 
 
 export type LutStampCache = Map<string, ReturnType<typeof lutStamp> | null>;
 
-/** A LUT is an external file rather than an immutable media row. Include its current identity in cached pictures. */
-export function lutFileStamps(timeline: Timeline, mediaRoot: string, lutRoots?: readonly string[], stamps?: LutStampCache) {
+/**
+ * A LUT is an external file rather than an immutable media row. Include its current identity in cached pictures.
+ * `nested`: what the compound clips that are drawn first play, where the timeline no longer says it itself.
+ */
+export function lutFileStamps(timeline: Timeline, mediaRoot: string, lutRoots?: readonly string[], stamps?: LutStampCache, nested: readonly Timeline[] = []) {
   const names = new Set<string>();
   const collect = (effects: readonly { type: string; enabled?: boolean; params: Record<string, unknown> }[] | undefined) => {
     for (const effect of effects ?? []) {
@@ -523,7 +531,7 @@ export function lutFileStamps(timeline: Timeline, mediaRoot: string, lutRoots?: 
       if (typeof name === "string") names.add(name);
     }
   };
-  for (const track of timeline.tracks) {
+  for (const track of [timeline, ...nested].flatMap(tracksPlayed)) {
     collect(track.effects);
     for (const clip of track.clips) {
       if ((clip.kind !== "media" && clip.kind !== "adjustment") || clip.enabled === false) continue;
@@ -598,7 +606,8 @@ const helperLayers = ({ tracks, background }: Timeline, range: TimeRange, media:
 export function segmentInfo(project: Project, timeline: Timeline, range: TimeRange, cacheDir: string, format: SegmentKeyOptions,
   mediaRoot: string, media: Map<string, MediaAsset>, transitions: TransitionPlan, lutRoots?: readonly string[], fonts = captionFonts(),
   lutStamps?: LutStampCache): SegmentInfo {
-  const luts = lutFileStamps(timeline, mediaRoot, lutRoots, lutStamps);
+  const nested = new Set(timeline.tracks.flatMap(track => track.clips.flatMap(clip => clip.kind === "media" && nestedTimeline(media?.get(clip.mediaId)) || [])));
+  const luts = lutFileStamps(timeline, mediaRoot, lutRoots, lutStamps, [...nested]);
   const renderer = format.captionRenderer ?? captionRendererKind();
   const faces = captionFaces(timeline, range, project.settings);
   const place = (captionRenderer: "chrome" | "drawtext") => {

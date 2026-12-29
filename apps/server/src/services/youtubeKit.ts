@@ -10,9 +10,11 @@ import {
   type YouTubeChaptersResponse,
 } from "@scarlet/shared";
 import {
+  flattened,
   intervalCandidates,
   sourceToTimeline,
   timelineDuration,
+  timelineMediaIds,
   type MediaClip,
   type Project,
   type Timeline,
@@ -54,6 +56,7 @@ export function collectFinalTimelineWords(
   transcripts: Map<string, Transcript>,
 ): FinalTimelineWord[] {
   if (!transcripts.size) return [];
+  timeline = flattened(timeline);
   const audioClips: MediaClip[] = [];
   const videoClips: MediaClip[] = [];
   for (const track of timeline.tracks) {
@@ -352,7 +355,7 @@ export function computeYouTubeChapters(
 ): YouTubeChaptersResponse {
   const duration = Math.max(0, timelineDuration(timeline));
   const transcripts = new Map<string, Transcript>();
-  const played = new Set(timeline.tracks.flatMap(t => t.clips.flatMap(c => c.kind === "media" ? [c.mediaId] : [])));
+  const played = timelineMediaIds(timeline);
   for (const media of project.media) {
     const tr = played.has(media.id) ? linkedTranscript(ctx, project.id, media.id, media.transcriptId) : undefined;
     if (tr) transcripts.set(media.id, tr);

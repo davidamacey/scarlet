@@ -15,6 +15,7 @@ import { clipEnd, descendingCuts, findClipLocation, pictureOrder, sourceAt } fro
 import { applyEditOp } from "./trimOps.js";
 import { brokenLock, lockedTracks } from "./trackMix.js";
 import { applyLinked } from "./links.js";
+import { breakCompound, editCompound, makeCompound } from "./compoundOps.js";
 
 /** Two times this close are the same instant: far under a sample, far over floating-point error. */
 export const MEET = 1e-9;
@@ -184,13 +185,47 @@ export const OverwriteClipOp = z.object({
   clip: Clip,
 });
 
+/**
+ * Make the clips one compound clip in their place, holding them on tracks like the ones they are on (`Timeline.compounds`).
+ * Clips linked to them come along. It goes on one of their tracks where that is free and does nothing to its clips, else
+ * on a new one, so the video plays as before.
+ */
+export const MakeCompoundOp = z.object({
+  op: z.literal("makeCompound"),
+  clipIds: z.array(Id).min(1),
+  name: z.string().trim().min(1).optional(),
+  /** Ids for what it makes (generated if omitted); the first starts with `compound_`. */
+  compoundId: Id.optional(),
+  clipId: Id.optional(),
+  trackId: Id.optional(),
+});
+
+/** Put the part of a compound clip that shows back as clips of its own. What was set on the compound clip itself comes off. */
+export const BreakCompoundOp = z.object({
+  op: z.literal("breakCompound"),
+  clipId: Id,
+});
+
+type InsideOp = z.infer<typeof AddClipOp> | z.infer<typeof MoveClipOp> | z.infer<typeof otherOps[number]> | z.infer<typeof editOps[number]> |
+  z.infer<typeof MakeCompoundOp> | z.infer<typeof BreakCompoundOp> | { op: "editCompound"; compoundId: string; ops: InsideOps };
+/** Named, so that a type which holds an op doesn't spell out every op twice. */
+export interface InsideOps extends Array<InsideOp> {}
+
+/** Edit what a compound clip holds, with the ops of any timeline, times counted from its own start. Every clip that plays it changes. */
+export const EditCompoundOp = z.object({
+  op: z.literal("editCompound"),
+  compoundId: Id,
+  ops: z.lazy((): z.ZodType<InsideOps, z.ZodTypeDef, unknown> => z.array(TimelineOp)),
+});
+
 /** The ops that put no clip at a time of its own, so a proposal takes them as they are stored. */
 const otherOps = [RemoveClipOp, UpdateClipOp, SplitClipOp, RippleDeleteOp, RippleInsertGapOp, AddTrackOp, RemoveTrackOp,
   UpdateTrackOp, AddMarkerOp, RemoveMarkerOp, UpdateMarkerOp, SetTimelineOp] as const;
 /** The trim family and three-point edits (`trimOps.ts`), stored as asked so a rebase carries them as one edit. */
 const editOps = [RollEditOp, SlipClipOp, SlideClipOp, RippleTrimOp, InsertClipOp, OverwriteClipOp] as const;
-export const TimelineOp = z.discriminatedUnion("op", [AddClipOp, MoveClipOp, ...otherOps, ...editOps]);
-export type TimelineOp = z.infer<typeof TimelineOp>;
+const compoundOps = [MakeCompoundOp, BreakCompoundOp, EditCompoundOp] as const;
+export const TimelineOp = z.discriminatedUnion("op", [AddClipOp, MoveClipOp, ...otherOps, ...editOps, ...compoundOps]);
+export type TimelineOp = InsideOp;
 
 /**
  * A J or L cut at the join from `leftClipId` to `rightClipId` on a video track: the incoming sound `leads` its
@@ -266,7 +301,7 @@ const onWord = { atWord: AtWord.optional() };
 
 /** What an edit may be proposed as: the stored ops, and the steps Scarlet expands into them. */
 export const ProposedOp = z.discriminatedUnion("op", [AddClipOp.extend(onWord), MoveClipOp.extend(onWord), ...otherOps,
-  ...editOps, SplitJoinOp, DuckUnderSpeechOp, RestoreCutOp, AdjustCutOp]);
+  ...editOps, ...compoundOps, SplitJoinOp, DuckUnderSpeechOp, RestoreCutOp, AdjustCutOp]);
 export type ProposedOp = z.infer<typeof ProposedOp>;
 export const ProposeOp = ProposedOp;
 export type ProposeOp = ProposedOp;
@@ -650,6 +685,9 @@ function applyStep(tl: Timeline, op: TimelineOp, splitId = freshClipId, batch?: 
     case "insertClip":
     case "overwriteClip":
       return applyEditOp(tl, op, splitId, step => applyStep(tl, step, splitId));
+    case "makeCompound": return makeCompound(tl, op);
+    case "breakCompound": return breakCompound(tl, op);
+    case "editCompound": return editCompound(tl, op, (inside, step) => applyToDraft(inside, step, splitId));
   }
 }
 

@@ -4,6 +4,7 @@
  * Resolve understands: Timeline → Stack → Track → Clip/Gap with
  * ExternalReference media.
  */
+import { withoutCompounds } from "./compoundExport.js";
 import { exactRate, holdsInFootage, isRetimed, sourceStart, type HandoffSource } from "./handoff.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { AdjustmentClip, Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
@@ -53,6 +54,7 @@ export interface OtioExportOptions {
 }
 
 export function toOtio(project: Project, timeline: Timeline, opts: OtioExportOptions = {}): unknown {
+  timeline = withoutCompounds(timeline).timeline;
   const rate = project.settings.fps;
   const media = new Map(project.media.map((m) => [m.id, m]));
   const captionsAsMarkers = opts.captionsAsMarkers ?? true;

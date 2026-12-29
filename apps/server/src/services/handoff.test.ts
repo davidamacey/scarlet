@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { detectMediaKind, LOCAL_MEDIA_INPUT, probeMedia, probeToAssetFields, resolveFfmpeg, runCapture } from "@scarlet/render";
 import type { HandoffResponse } from "@scarlet/shared";
-import { createProject, emptyTimeline, makeMediaClip, makeTrack } from "@scarlet/timeline";
+import { applyOps, createProject, emptyTimeline, makeMediaClip, makeTrack } from "@scarlet/timeline";
 import { expect, it, vi } from "vitest";
 import * as mediaTools from "../render/ffmpeg.js";
 import type { Ctx } from "../context.js";
@@ -438,3 +438,24 @@ it("describes a variable-rate recording to the other app at the rate it was reco
     await rm(root, { recursive: true, force: true });
   }
 }, 60_000);
+
+it("hands over the solids and holds inside a compound clip as what they are", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "scarlet-handoff-compound-")));
+  try {
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc=s=64x64:r=30:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1", join(root, "camera.mov")]);
+    const ctx = { paths: { media: () => root, tmp: root }, log() {} } as unknown as Ctx;
+    const project = createProject("Handoff", { width: 64, height: 64, fps: 30 });
+    project.media = [{ id: "cam", kind: "video", name: "Camera.mov", path: "camera.mov", fps: 30, duration: 1, width: 64, height: 64, hasAudio: false }];
+    const flat = { ...emptyTimeline(project.id), tracks: [{ ...makeTrack("video", "Video", "video"), clips: [
+      makeMediaClip("cam", 0.5, 1.5, 0, { id: "hold", freezeFrame: true }),
+      { id: "solid", kind: "color" as const, color: "#ff0000", timelineIn: 1, timelineOut: 2, enabled: true, opacity: 1 }] }] };
+    const timeline = applyOps(flat, [{ op: "makeCompound", clipIds: ["hold", "solid"], name: "Opening", compoundId: "compound_a", clipId: "group" },
+      { op: "updateClip", clipId: "group", patch: { opacity: 0.5 } }]);
+    const result = await buildHandoff(ctx, project, timeline, join(root, "Transfer"));
+    expect(result.files.map(file => file.path)).toEqual(expect.arrayContaining(["Media/Camera.mov", "Media/Solid ff0000.png", "Media/Freeze 1.png"]));
+    const xml = premiereXml(result);
+    expect(xml).toContain("Solid%20ff0000.png");
+    expect(xml).toContain("Freeze%201.png");
+    expect(result.files.find(f => f.path === "Read me.txt")).toMatchObject({ text: expect.stringMatching(/Compound clip “Opening”: written as the clips inside it, without its opacity/) });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
