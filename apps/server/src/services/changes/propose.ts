@@ -18,6 +18,7 @@ import {
   newId,
   onFrame,
   OpError,
+  pictureMedia,
   pictureSyncOnly,
   snapRangeToCutJoins,
   stopAtCutJoins,
@@ -133,7 +134,7 @@ function assertMediaExists(ctx: Ctx, timeline: Timeline, base: Timeline) {
   const sphericalClips = new Map<string, string>();
   for (const track of timeline.tracks) for (const clip of track.clips) {
     if (clip.kind !== "media") continue;
-    if (!clips.has(clip.mediaId)) clips.set(clip.mediaId, clip.id);
+    for (const id of pictureMedia(clip)) if (!clips.has(id)) clips.set(id, clip.id);
     if (clip.sphericalCamera) sphericalClips.set(clip.mediaId, clip.id);
   }
   if (!clips.size) return;
@@ -141,7 +142,7 @@ function assertMediaExists(ctx: Ctx, timeline: Timeline, base: Timeline) {
     LEFT JOIN media m ON m.id = src.value AND m.project_id = ? WHERE m.id IS NULL OR m.removed_at IS NOT NULL ORDER BY src.key`)
     .all(JSON.stringify([...clips.keys()]), timeline.projectId) as { id: string; removed: string | null }[];
   // A video that already plays a removed file can still be edited.
-  const missing = gone.find(m => !m.removed || !base.tracks.some(t => t.clips.some(c => c.kind === "media" && c.mediaId === m.id)));
+  const missing = gone.find(m => !m.removed || !base.tracks.some(t => t.clips.some(c => c.kind === "media" && pictureMedia(c).includes(m.id))));
   if (missing) {
     const clipId = clips.get(missing.id)!;
     if (missing.removed) throw badRequest("media_removed", "This file was removed. Restore it in Media to use it again.", { clipId, mediaId: missing.id });

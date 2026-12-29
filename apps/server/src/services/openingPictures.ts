@@ -15,7 +15,7 @@ const changesSourcePicture = (effect: Effect) => effect.enabled || effect.type =
  * Never expose what the editor removed, masked, covered or cropped in a preloaded picture. */
 function plain(c: MediaClip) {
   const t = c.transform;
-  return (!c.blendMode || c.blendMode === "normal") && !c.freezeFrame && !c.mask && !c.keyframes?.length && !c.transitionIn && c.opacity === 1 &&
+  return (!c.blendMode || c.blendMode === "normal") && !c.freezeFrame && !c.mask && !c.subjectMask && !c.keyframes?.length && !c.transitionIn && c.opacity === 1 &&
     !c.effects.some(changesSourcePicture) && (!t || (t.scale === 1 && !t.x && !t.y && !t.rotation &&
       !t.cropTop && !t.cropLeft && !t.cropRight && !t.cropBottom && !t.cornerRadius && !t.flipX && !t.flipY));
 }

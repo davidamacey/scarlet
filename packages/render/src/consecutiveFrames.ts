@@ -21,7 +21,7 @@ function onlyClip(project: Project, timeline: Timeline, { start, end }: TimeRang
   const shown = timeline.tracks.filter(track => track.kind !== "audio" && !track.hidden).flatMap(track =>
     track.clips.filter(clip => clip.enabled !== false && clip.timelineIn < end - EDGE && clipEnd(clip) > start + EDGE));
   const [clip] = shown;
-  if (shown.length !== 1 || clip?.kind !== "media" || clip.reverse || clip.freezeFrame || clip.speedKeyframes?.length) return;
+  if (shown.length !== 1 || clip?.kind !== "media" || clip.reverse || clip.freezeFrame || clip.speedKeyframes?.length || clip.subjectMask) return;
   return project.media.find(media => media.id === clip.mediaId)?.kind === "video" ? clip.id : undefined;
 }
 

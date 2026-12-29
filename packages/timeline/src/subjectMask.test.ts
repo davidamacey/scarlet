@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ZodError } from "zod/v3";
 import {
-  applyOp, applyOps, emptyTimeline, findClip, makeMediaClip, SubjectMask, type MediaClip, type Timeline,
+  applyOp, applyOps, createProject, cutsOut, emptyTimeline, findClip, fromOtio, handoffLosses, makeMediaClip, pictureMedia, seeThrough, SubjectMask, toOtio, type MediaClip, type Timeline,
 } from "./index.js";
 import { HistoryConflict, mergeFields } from "./mergeItems.js";
 
@@ -57,5 +57,29 @@ describe("a clip's subject mask", () => {
     expect(() => mergeFields(base, followed, swapped, "a")).toThrow(HistoryConflict);
     expect(() => mergeFields(base, swapped, followed, "a")).toThrow(HistoryConflict);
     expect(mergeFields(base, followed, { ...base, volume: 0.5 }, "a")).toEqual({ ...followed, volume: 0.5 });
+  });
+});
+
+describe("what a subject mask means to the rest of the edit", () => {
+  const clip = (use: "cutout" | "effects") => makeMediaClip("cam", 5, 15, 0, { id: "a", subjectMask: { ...mask, use } });
+
+  it("shows what is under a cut-out, and not what is under limited effects", () => {
+    expect([clip("cutout"), clip("effects"), makeMediaClip("cam", 5, 15, 0)].map(c => [cutsOut(c), seeThrough(c), pictureMedia(c)]))
+      .toEqual([[true, true, ["cam", "mask-1"]], [false, false, ["cam", "mask-1"]], [false, false, ["cam"]]]);
+  });
+
+  it("is named among what another app doesn't get", () => {
+    const project = { ...createProject("p"), media: [{ id: "cam", kind: "video" as const, name: "cam.mov", path: "cam.mov", duration: 20 }] };
+    for (const [use, said] of [["cutout", "covers what is under it"], ["effects", "limits its effects"]] as const) {
+      const tl = masked();
+      tl.tracks[0]!.clips = [clip(use)];
+      expect(handoffLosses(project, tl)).toEqual([{ at: 0, what: expect.stringMatching(new RegExp("Subject mask on “cam.mov”.*" + said)) }]);
+    }
+  });
+
+  it("comes back with a timeline that another app sent on", () => {
+    const project = { ...createProject("p"), media: [{ id: "cam", kind: "video" as const, name: "cam.mov", path: "cam.mov", duration: 20 }] };
+    const base = { ...masked(), projectId: project.id };
+    expect((fromOtio(toOtio(project, base), project, base).tracks[0]!.clips[0] as MediaClip).subjectMask).toEqual(mask);
   });
 });

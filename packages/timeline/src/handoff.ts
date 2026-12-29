@@ -6,6 +6,7 @@
 import { plays } from "./audible.js";
 import type { AudioTrackSelection, MediaAsset } from "./mediaSchema.js";
 import type { CaptionClip, Clip, MediaClip, Timeline, Track, Transition } from "./timelineSchema.js";
+import { cutsOut } from "./subjectMask.js";
 import type { Project } from "./projectSchema.js";
 import { frames, q, seconds, wholeFrame, type Q } from "./rational.js";
 import { captionExportHasCues } from "./captions.js";
@@ -373,6 +374,10 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
     if (clip.transform?.cornerRadius) losses.push({ at: clip.timelineIn, what: `Rounded corners on “${name}”` });
     if (clip.mask) losses.push({ at: clip.timelineIn, what: `Mask on “${name}”` });
     if (clip.sphericalCamera) losses.push({ at: clip.timelineIn, what: `360° reframing on “${name}” (included in the rendered video)` });
+    if (clip.subjectMask) {
+      losses.push({ at: clip.timelineIn, what: cutsOut(clip) ? `Subject mask on “${name}” (its whole picture shows, and covers what is under it)`
+        : `Subject mask on “${name}”, which limits its effects` });
+    }
     if (clip.keyframes?.some(k => k.transform.cropLeft !== undefined || k.transform.cropRight !== undefined || k.transform.cropTop !== undefined || k.transform.cropBottom !== undefined)) {
       losses.push({ at: clip.timelineIn, what: `Animated crop on “${name}”` });
     }

@@ -8,7 +8,7 @@ import { previewPictures, previewSound } from "../services/previewPictures.js";
 import { copyFile, stat } from "node:fs/promises";
 import * as R from "@scarlet/render";
 import { originalPlaybackType } from "../files.js";
-import { clipRange, rangesOverlap, sha256, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { clipRange, pictureMedia, rangesOverlap, sha256, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { ProbeResult, RenderAdapter, RenderOptions, WaveformCache, WaveformData } from "./adapter.js";
 
 /** Where the renderer's own diagnostic lines go: the engine sets it to its log at startup. */
@@ -29,7 +29,7 @@ function rangeSources(timeline: Timeline, range?: TimeRange): Set<string> {
   const window = range && { start: range.start - reach, end: range.end + reach };
   const used = new Set<string>();
   for (const track of timeline.tracks) for (const clip of track.clips) {
-    if (clip.kind === "media" && clip.enabled !== false && (!window || rangesOverlap(clipRange(clip), window))) used.add(clip.mediaId);
+    if (clip.kind === "media" && clip.enabled !== false && (!window || rangesOverlap(clipRange(clip), window))) for (const id of pictureMedia(clip)) used.add(id);
   }
   return used;
 }

@@ -401,6 +401,7 @@ function importOtioTracks(otioTracks: Json[], project: Project, base: Timeline) 
             label: match.label,
             transform: match.transform,
             ...(match.mask ? { mask: match.mask } : {}),
+            ...(match.subjectMask && match.mediaId === asset.id ? { subjectMask: match.subjectMask } : {}),
             keyframes: retimedKeys(match.keyframes, match, sourceIn, speed),
             volumeKeyframes: retimedKeys(match.volumeKeyframes, match, sourceIn, speed),
             opacityKeyframes: retimedKeys(match.opacityKeyframes, match, sourceIn, speed),

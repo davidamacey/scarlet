@@ -404,7 +404,7 @@ export function gradedCameraCut(project: Project, timeline: Timeline, range: { s
     for (const clip of track.clips) {
       if (clip.enabled === false || !clipPlacement(clip, range, .5 / project.settings.sampleRate)) continue;
       if (clip.kind !== "media" || plan.motions.get(clip.id)?.length || clip.transform || clip.keyframes?.length ||
-          clip.mask || seeThrough(clip) || hasEffectKeys(clip.effects) || clip.videoFadeIn || clip.videoFadeOut || clip.reverse || clip.speedKeyframes?.length ||
+          clip.mask || clip.subjectMask || seeThrough(clip) || hasEffectKeys(clip.effects) || clip.videoFadeIn || clip.videoFadeOut || clip.reverse || clip.speedKeyframes?.length ||
           (clip.blendMode && clip.blendMode !== "normal")) return false;
       const asset = assets.get(clip.mediaId);
       const effects = [...clip.effects, ...track.effects ?? []].filter(changesPicture);
@@ -536,6 +536,7 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       const asset = media.get(clip.mediaId);
       if (!asset) return fallback("missing asset");
       if (asset.kind === "audio" || clip.opacity === 0) continue;
+      if (clip.subjectMask) return fallback("subject mask");
       const still = isStillAsset(asset), held = still || !!clip.freezeFrame;
       const atCut = held && endsAtCut(clip, plan.timeline.tracks, fps);
       if (!holdsFrame(p, fps, held && !atCut)) continue;

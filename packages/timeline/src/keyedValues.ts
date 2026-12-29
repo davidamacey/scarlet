@@ -1,6 +1,7 @@
 import type { ColorClip, Effect, MediaClip } from "./timelineSchema.js";
 import { eased, type KeyframeEase } from "./easing.js";
 import { firstIndexBy } from "./intervals.js";
+import { cutsOut } from "./subjectMask.js";
 import { lineTimes } from "./volume.js";
 
 /**
@@ -41,9 +42,9 @@ export function effectsFromStart(effects: readonly Effect[], moved: number): Eff
   });
 }
 
-/** A clip that is less than fully opaque somewhere, by its opacity or its keyframes. */
-export const seeThrough = (clip: Pick<MediaClip | ColorClip, "opacity" | "opacityKeyframes">) =>
-  clip.opacity < 1 || !!clip.opacityKeyframes?.some(key => key.opacity < 1);
+/** A clip that is less than fully opaque somewhere, by its opacity, its keyframes or the subject cut out of it. */
+export const seeThrough = (clip: Pick<MediaClip | ColorClip, "opacity" | "opacityKeyframes"> & Partial<Pick<MediaClip, "subjectMask">>) =>
+  clip.opacity < 1 || cutsOut(clip) || !!clip.opacityKeyframes?.some(key => key.opacity < 1);
 
 /**
  * A picture's opacity from its start to `length` seconds as straight lines between points, for an app that draws a

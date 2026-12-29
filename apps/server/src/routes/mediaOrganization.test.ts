@@ -80,6 +80,10 @@ it("refuses an edit that places a removed file until it is restored", async () =
   expect(app.ctx.repos.projects.header(project)!.head).toBe(head);
   // An id that was never a file here still reads as unknown.
   expect(await (await save(place("nowhere", 4))).json()).toMatchObject({ error: { code: "unknown_media" } });
+  // Nor can a clip wear a mask that is gone.
+  const wearing = (id: string) => save({ op: "updateClip", clipId: "clip_talk", patch: { subjectMask: { mediaId: id, sourceStart: 0 } } });
+  expect(await (await wearing("nowhere")).json()).toMatchObject({ error: { code: "unknown_media" } });
+  expect(await (await wearing("extra")).json()).toMatchObject({ error: { code: "media_removed" } });
   expect((await change("extra", "restore")).status).toBe(200);
   expect((await save(place("extra", 4))).status).toBe(201);
 });

@@ -73,7 +73,7 @@ function lastBaseMove(clips: MediaClip[], start: number, end: number, until: num
 }
 
 const placementFields = new Set(["mediaId", "timelineIn", "sourceIn", "sourceOut", "speed", "freezeFrame",
-  "transform", "keyframes", "opacity", "mask", "enabled", "pictureLayer"]);
+  "transform", "keyframes", "opacity", "mask", "subjectMask", "enabled", "pictureLayer"]);
 
 function supportingPictures(project: Project, head: Timeline, task: Task, changes: Change[], baseIds: Set<string>,
   read: (version: string) => Timeline | undefined) {
@@ -279,7 +279,7 @@ export function visualReviewContext(ctx: Ctx, project: Project, head: Timeline, 
   const wide = Transform.parse({});
   const framing = (c: MediaClip) => {
     const t = c.transform ?? wide;
-    return [t.x, t.y, t.scale, t.rotation, t.cropLeft, t.cropRight, t.cropTop, t.cropBottom, !!t.flipX, !!t.flipY, c.mask];
+    return [t.x, t.y, t.scale, t.rotation, t.cropLeft, t.cropRight, t.cropTop, t.cropBottom, !!t.flipX, !!t.flipY, c.mask, c.subjectMask];
   };
   for (const c of base) {
     const at = frame(c.timelineIn), prev = byEnd.get(at);

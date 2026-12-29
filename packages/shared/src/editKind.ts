@@ -131,7 +131,7 @@ function framingFacet(patch: Record<string, unknown>, key: string): "zoom" | "re
   return keyframes.some(k => scaledUp(k.transform?.scale)) ? "zoom" : "reframe";
 }
 const TEXT_KEYS = new Set(["text", "words", "style"]);
-const OVERLAY_KEYS = new Set(["opacity", "videoFadeIn", "videoFadeOut", "color", "blendMode"]);
+const OVERLAY_KEYS = new Set(["opacity", "videoFadeIn", "videoFadeOut", "color", "blendMode", "subjectMask"]);
 const SPEED_KEYS = new Set(["speed", "speedKeyframes", "reverse", "freezeFrame"]);
 /** Trims and moves that follow a cut or a restore, and the label, say nothing on their own. */
 const NEUTRAL_KEYS = new Set(["sourceIn", "sourceOut", "timelineIn", "timelineOut", "label", "shot", "enabled"]);
@@ -819,6 +819,7 @@ function wholeSaveFacets(before: Timeline, after: Timeline, media: Clocks["media
           const nonFramingChanged = clip.mediaId !== match.mediaId
             || (clip.opacity ?? 1) !== (match.opacity ?? 1)
             || (clip.blendMode ?? "normal") !== (match.blendMode ?? "normal")
+            || !sameJson(clip.subjectMask ?? null, match.subjectMask ?? null)
             || !sameJson(clip.effects ?? [], match.effects ?? []);
           if (!nonFramingChanged && !trChanged && !kfsChanged && !maskChanged && !cameraChanged) continue;
           const over = laid(clip);
@@ -868,6 +869,7 @@ function wholeSaveFacets(before: Timeline, after: Timeline, media: Clocks["media
             placed.push({ facet: sound ? "audio" : "overlay", range: span, clipId: clip.id });
           }
         }
+        if (match && match.mediaId === clip.mediaId && !sameJson(clip.subjectMask ?? null, match.subjectMask ?? null)) placed.push({ facet: "overlay", range: span, clipId: clip.id });
         continue;
       }
       if (track.kind === "audio") {
@@ -994,7 +996,7 @@ export function classifyEdits(change: Change, ranges: TimeRange[], clocks: Clock
         const prior = before(id)?.clip, clip = after(id)?.clip;
         // Animated framing and masks can survive as separate parts of the edit.
         if (prior?.kind !== "media" || clip?.kind !== "media" || clip.mediaId !== prior.mediaId
-            || !equal(prior.keyframes, clip.keyframes) || !equal(prior.mask, clip.mask)
+            || !equal(prior.keyframes, clip.keyframes) || !equal(prior.mask, clip.mask) || !equal(prior.subjectMask, clip.subjectMask)
             || !equal(prior.sphericalCamera, clip.sphericalCamera)) return;
         const was = normTransform(prior.transform), made = normTransform(clip.transform);
         const fields = (Object.keys(made) as (keyof typeof made)[]).filter(key => !equal(was[key], made[key]));

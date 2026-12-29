@@ -70,7 +70,9 @@ function picture(clip: MediaClip | ColorClip, track: Track, near: (start: number
     as: "picture", clip,
     what: stableStringify({ of: media ? media.mediaId : (clip as ColorClip).color, held: media?.freezeFrame && Math.round(media.sourceIn * 1000),
       corners: t?.cornerRadius || 0, flipX: !!t?.flipX, flipY: !!t?.flipY, border: t?.borderWidth ? [t.borderWidth, t.borderColor ?? ""] : 0, shadow: t?.shadow || 0,
-      mask: mask ? [mask.shape, mask.invert] : 0, blend: clip.blendMode ?? "normal", effects: effectsOf(clip, track, false) }),
+      mask: mask ? [mask.shape, mask.invert] : 0, blend: clip.blendMode ?? "normal", effects: effectsOf(clip, track, false),
+      // It is tied to the recording, so a trim or a move leaves it as it is.
+      ...(media?.subjectMask && { subject: media.subjectMask }) }),
     at(time) {
       const local = time - start;
       const values = (Object.keys(PLACED) as (keyof typeof PLACED)[]).map(prop => {

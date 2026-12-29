@@ -1,4 +1,4 @@
-import { clipEnd, timelineToSource, Transform as TransformSchema, type MediaAsset, type MediaClip, type Timeline, type Transform, type TransformKeyframe } from "@scarlet/timeline";
+import { clipEnd, cutsOut, timelineToSource, Transform as TransformSchema, type MediaAsset, type MediaClip, type Timeline, type Transform, type TransformKeyframe } from "@scarlet/timeline";
 import { round2, round3 } from "./analysis.js";
 import { isOpaqueAsset } from "./brief-pictures.js";
 import { clipFramingKey, isClipFramed, pictureBox, type Box } from "./framing.js";
@@ -402,7 +402,7 @@ export function pictureAlone(timeline: Timeline, media: readonly MediaAsset[], a
       const asset = clip.kind === "media" ? assets.get(clip.mediaId) : undefined;
       if (clip.kind === "media" && isOpaqueAsset(asset)) {
         const [left, top, right, bottom] = pictureBox(clip, at - clip.timelineIn, { width: asset.width || canvas.width, height: asset.height || canvas.height }, canvas);
-        const fills = Math.max(left, top, 1 - right, 1 - bottom) <= FILLS && clip.opacity >= 1 && !clip.mask && !clip.transform?.rotation;
+        const fills = Math.max(left, top, 1 - right, 1 - bottom) <= FILLS && clip.opacity >= 1 && !clip.mask && !cutsOut(clip) && !clip.transform?.rotation;
         if (fills || !filled) { filled ||= fills; return true; }
       }
       laid = true;

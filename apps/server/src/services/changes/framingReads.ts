@@ -17,6 +17,7 @@ function layoutOf(timeline: Timeline) {
       const layer = { transform, mask, opacity, blendMode };
       layers.push(clip.kind === "color" ? { ...layer, color: clip.color } : {
         ...layer, mediaId: clip.mediaId, source: round3(sourceAt(clip, time)),
+        ...(clip.subjectMask && { subjectMask: clip.subjectMask }),
         keys: clip.keyframes?.map(k => ({ ...k, time: round3(clip.timelineIn + k.time) })) ?? [],
         sphericalCamera: clip.sphericalCamera && {
           ...clip.sphericalCamera,

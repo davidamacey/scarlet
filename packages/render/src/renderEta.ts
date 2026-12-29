@@ -99,7 +99,7 @@ export function segmentComplexity(
 
       if (clip.kind !== "caption") {
         if (clip.blendMode && clip.blendMode !== "normal") hasAlphaOrBlend = true;
-        if (clip.mask || (clip.transform?.cornerRadius ?? 0) > 0 || clip.transform?.shadow) {
+        if (clip.mask || (clip.kind === "media" && clip.subjectMask) || (clip.transform?.cornerRadius ?? 0) > 0 || clip.transform?.shadow) {
           hasPerPixelAlpha = true;
         }
       }
