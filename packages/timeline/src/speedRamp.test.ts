@@ -231,7 +231,8 @@ describe("timeline ops with speedKeyframes, reverse, freezeFrame, track effects,
     expect(joined).toContain("Layer border");
     expect(joined).toContain("Drop shadow");
     expect(joined).toContain("screen blend mode");
-    expect(joined).toContain("Reverse playback");
+    // The timeline files carry reverse playback, so it is no longer a loss.
+    expect(joined).not.toContain("Reverse playback");
     expect(joined).toContain("Speed ramp");
     expect(joined).toContain("De-esser on track");
     expect(joined).toContain("Master Limiter");

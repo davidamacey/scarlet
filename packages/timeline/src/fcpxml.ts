@@ -5,7 +5,7 @@
  * drift against the sound. A recorder's sound can start between two frames, so times inside its file can fall there too:
  * where it sits and how long it lasts are still whole frames.
  */
-import { exactRate, holdsInFootage, isDropFrameRate, sourceStartQ, type ExactRate, type HandoffSource } from "./handoff.js";
+import { exactRate, holdsInFootage, isDropFrameRate, isRetimed, retimeMap, sourceStartQ, type ExactRate, type HandoffSource } from "./handoff.js";
 import { firstIndexBy } from "./intervals.js";
 import { trackLayers } from "./otio.js";
 import { poseAt, poseKeys, poseOf, type PoseKey } from "./premiereMotion.js";
@@ -269,7 +269,13 @@ export function toFcpxml(project: Project, timeline: Timeline, sources: Map<stri
     let localStart = clip.kind === "media" && !source.still ? add(sourceStartQ(source), secondsQ(Math.min(clip.sourceIn, latest), sourceRate)) : q(0);
     // Final Cut places a still image as a `video`, an asset with no length of its own.
     const node = el(source.still ? "video" : "asset-clip", { ref, lane: laneAttr, offset: fmt(offset), name, start: undefined, duration: fmt(duration) });
-    if (speed !== 1 && clip.kind === "media" && !source.still) {
+    if (clip.kind === "media" && !source.still && isRetimed(clip)) {
+      // The time map turns the clip's own clock into the footage's, point by point: backward, or along its ramp.
+      const map = retimeMap(clip, to - from, source.duration, rate, seconds(sourceStartQ(source)));
+      localStart = frames(map.start, rate);
+      node.add(el("timeMap", {}, map.points.map(point => el("timept", {
+        time: fmt(frames(point.at, rate)), value: fmt(fraction(point.source, 1_000_000)), interp: "linear" }))));
+    } else if (speed !== 1 && clip.kind === "media" && !source.still) {
       // A retimed clip's own clock runs at its speed: the time map turns that clock back into the footage's. Its start
       // is on the sequence's frames like every other time, and the map uses the same speed the duration was counted at.
       // A speed that corrects two clocks' drift is millionths from 1, and Final Cut's denominators hold 32 bits.

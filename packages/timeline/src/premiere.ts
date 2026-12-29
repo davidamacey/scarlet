@@ -4,11 +4,12 @@
  * in/out points and absolute sequence boundaries, even when the two frame rates differ.
  */
 import { plays } from "./audible.js";
-import { exactRate, holdsInFootage, PREMIERE_CHANNEL_LIMIT, type ExactRate, type HandoffSource } from "./handoff.js";
+import { exactRate, holdsInFootage, isRetimed, PREMIERE_CHANNEL_LIMIT, retimeMap, type ExactRate, type HandoffSource } from "./handoff.js";
 import { trackLayers } from "./otio.js";
 import { premiereFade, premiereMotion } from "./premiereMotion.js";
 import type { Project } from "./projectSchema.js";
 import { wholeFrame } from "./rational.js";
+import { sourceOffsetAt } from "./speedRamp.js";
 import { clipDuration, clipEnd, timelineDuration } from "./time.js";
 import type { ColorClip, MediaClip, Timeline } from "./timelineSchema.js";
 import { levelLines, volumeCurve } from "./volume.js";
@@ -25,6 +26,8 @@ type Cut = {
   source: HandoffSource; clip?: MediaClip; color?: ColorClip; rate: ExactRate;
   start: number; end: number; from: number; to: number;
   group: Item[];
+  /** Set for a clip that plays backward or along a speed ramp: `from` and `to` count on its retimed clock. */
+  remap?: ReturnType<typeof retimeMap>;
 };
 /** `half`: which channel of a stereo stream this is. `mono`: the stream's only one. */
 type Channel = { pair?: number; half?: number; mono?: boolean };
@@ -68,6 +71,38 @@ function linkDialogue(pictures: Cut[], dialogue: Cut[], sequenceRate: ExactRate)
     video.group.push(...cut.group);
     cut.group = video.group;
   }
+}
+
+const timeRemapParameter = (id: string, value: string | number) =>
+  `<parameter><parameterid>${id}</parameterid><name>${id}</name><value>${value}</value></parameter>`;
+
+/**
+ * Premiere's Time Remap filter, as Final Cut Pro 7 XML describes it: a speed in percent, negative backward, and for a
+ * ramp the source frame at points along the clip. A `speedkfin` and `speedkfout` key mark its in and out points.
+ */
+function timeRemap(cut: Cut, kind: Item["kind"]): string {
+  const { clip, source, remap, from, to } = cut;
+  if (!clip || source.still || (!remap && clip.speed === 1)) return "";
+  let parameters = timeRemapParameter("speed", clip.speed * 100);
+  if (remap) {
+    const fps = cut.rate.num / cut.rate.den, seconds = (to - from) / fps;
+    // A ramp's one speed is its average, for an app that reads no further.
+    const speed = clip.speedKeyframes?.length ? sourceOffsetAt(clip, seconds) / seconds : clip.speed;
+    parameters = timeRemapParameter("variablespeed", clip.speedKeyframes?.length ? 1 : 0) +
+      timeRemapParameter("speed", Number(((clip.reverse ? -speed : speed) * 100).toFixed(4))) +
+      timeRemapParameter("reverse", clip.reverse ? "TRUE" : "FALSE") + timeRemapParameter("frameblending", "FALSE");
+    if (clip.speedKeyframes?.length) {
+      const last = remap.points.length - 1;
+      const keys = remap.points.map((point, i) => {
+        const flag = point.at === from ? "speedkfin" : point.at === to ? "speedkfout" : i === 0 ? "speedkfstart" : i === last ? "speedkfend" : "";
+        return `<keyframe><when>${point.at}</when><value>${Number((point.source * fps).toFixed(3))}</value>` +
+          (flag ? `<${flag}>TRUE</${flag}>` : "") + "</keyframe>";
+      }).join("");
+      parameters += `<parameter><parameterid>graphdict</parameterid><name>graphdict</name>${keys}</parameter>`;
+    }
+  }
+  return "<filter><effect><name>Time Remap</name><effectid>timeremap</effectid>" +
+    `<effecttype>motion</effecttype><mediatype>${kind}</mediatype>${parameters}</effect></filter>`;
 }
 
 function audioLevels(clip: MediaClip, cut: Cut) {
@@ -140,9 +175,11 @@ export function toPremiereXml(project: Project, timeline: Timeline, sources: Map
         const length = source.still ? 0 : frames(source.duration / speed, sourceRate);
         const span = Math.min(length || Infinity, Math.max(1, frames((end - start) * rate.den / rate.num, sourceRate)));
         const requested = media && !source.still ? frames(media.sourceIn / speed, sourceRate) : 0;
-        const from = length ? Math.min(requested, length - span) : requested;
+        // A reversed or ramped clip reads its in point off its own retimed clock, not off the footage.
+        const remap = media && !source.still && isRetimed(media) ? retimeMap(media, span, source.duration, sourceRate) : undefined;
+        const from = remap ? remap.start : length ? Math.min(requested, length - span) : requested;
         const cut: Cut = { source, clip: media, color: clip.kind === "color" ? clip : undefined,
-          rate: sourceRate, start, end, from, to: from + span, group: [] };
+          rate: sourceRate, start, end, from, to: from + span, group: [], remap };
         const add = (kind: Item["kind"], row: number, channel: number, stream?: Channel) => {
           const items = ((kind === "video" ? video : audio)[row] ??= []);
           const item = { cut, id: `clipitem-${next++}`, kind, track: row + 1, index: items.length + 1, channel, ...stream };
@@ -195,10 +232,7 @@ export function toPremiereXml(project: Project, timeline: Timeline, sources: Map
   function clipXml(item: Item, stereoTrack: boolean) {
     const cut = item.cut;
     const { clip, source, start, end, from, to } = cut;
-    const duration = Math.max(to, frames(source.duration / (clip?.speed ?? 1), cut.rate));
-    const speed = clip && !source.still && clip.speed !== 1 ? "<filter><effect><name>Time Remap</name><effectid>timeremap</effectid>" +
-      `<effecttype>motion</effecttype><mediatype>${item.kind}</mediatype><parameter><parameterid>speed</parameterid>` +
-      `<name>speed</name><value>${clip.speed * 100}</value></parameter></effect></filter>` : "";
+    const duration = Math.max(to, cut.remap ? cut.remap.points.at(-1)!.at : frames(source.duration / (clip?.speed ?? 1), cut.rate));
     const fx = item.kind === "video" ? premiereMotion(clip ?? cut.color!, source, project.settings, from, cut.rate, to)
       : clip ? audioLevels(clip, cut) : "";
     const type = item.mono ? "mono" : stereoTrack ? "stereo" : undefined;
@@ -206,7 +240,7 @@ export function toPremiereXml(project: Project, timeline: Timeline, sources: Map
       `<duration>${duration}</duration>${rateXml(cut.rate)}<start>${start}</start><end>${end}</end><in>${from}</in><out>${to}</out>` +
       (source.still ? "<stillframe>TRUE</stillframe>" : "") + fileXml(cut) +
       (item.kind === "audio" ? `<sourcetrack><mediatype>audio</mediatype><trackindex>${item.channel}</trackindex></sourcetrack>` : "") +
-      speed + fx + links(cut.group) + "</clipitem>";
+      timeRemap(cut, item.kind) + fx + links(cut.group) + "</clipitem>";
   }
   // Premiere writes a stereo track as two, a channel each, marks both and the sequence, and reads the two as one. A mono
   // clip can sit on the first. Two tracks that hold halves of different pairs can't be one, so they stay as they are.

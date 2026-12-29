@@ -114,6 +114,7 @@ const FEATURES = [
   ["GET", "/projects/:id/versions/:v/export.srt", "timeline.export_srt"],
   ["GET", "/projects/:id/versions/:v/export.vtt", "timeline.export_vtt"],
   ["POST", "/projects/:id/versions/:v/handoff", "timeline.export_handoff"],
+  ["POST", "/projects/:id/import/otio", "timeline.import_otio"],
   ["POST", "/projects/:id/branches", "branch.create"],
   ["PATCH", "/projects/:id/branches/:name", "branch.rename"],
   ["DELETE", "/projects/:id/branches/:name", "branch.delete"],

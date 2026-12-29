@@ -4,11 +4,12 @@
  * Resolve understands: Timeline → Stack → Track → Clip/Gap with
  * ExternalReference media.
  */
-import { holdsInFootage, sourceStart, type HandoffSource } from "./handoff.js";
+import { exactRate, holdsInFootage, isRetimed, sourceStart, type HandoffSource } from "./handoff.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
 import type { Project } from "./projectSchema.js";
 import { wholeFrame } from "./rational.js";
+import { sourceOffsetAt } from "./speedRamp.js";
 import { carriesAudio, clipDuration, clipEnd, pictureOrder } from "./time.js";
 import { transitionKindLabel } from "./transitions.js";
 
@@ -232,7 +233,8 @@ function otioClip(clip: Clip, frames: number, rate: number, media: Map<string, M
     const copy = opts.sources?.get(clip.mediaId);
     const url = copy ? copy.url : asset ? toFileUrl(asset.path, opts.mediaRoot) : "";
     const availableDuration = asset?.duration ?? clip.sourceOut;
-    const footageRate = asset?.fps ?? rate;
+    // A variable-rate recording averages no rate another app can count in, so its hand-off copy's own rate stands in.
+    const footageRate = asset?.fps && copy?.rate && !exactRate(asset.fps).standard ? copy.rate.num / copy.rate.den : asset?.fps ?? rate;
     // Another app counts a file's times from its timecode, such as 01:00:00:00. A camera's file starts on one of its own
     // frames, but a recorder's sound can start between two. The file and its shots then count from the same one, or
     // rounding could put a shot a frame out.
@@ -245,23 +247,28 @@ function otioClip(clip: Clip, frames: number, rate: number, media: Map<string, M
       available_range: tr(origin, availableDuration, footageRate),
       metadata: { scarlet: { mediaId: clip.mediaId, hash: asset?.hash ?? null } },
     };
+    // OTIO has one linear time warp and no ramp: a ramp goes at its average speed, which covers the same footage in the
+    // same time. A negative scalar plays the same range backward.
+    const seconds = frames / rate;
+    const speed = clip.speedKeyframes?.length && !clip.freezeFrame && seconds > 0 ? sourceOffsetAt(clip, seconds) / seconds : clip.speed ?? 1;
+    const scalar = clip.reverse && !clip.freezeFrame ? -speed : speed;
     // OTIO plays children end to end. Counting each cut in camera frames lets rounding drift accumulate
     // against the audio. Keep genuine subframes when the footage clock or playback speed differs.
-    const preserveSubframes = footageRate !== rate || (clip.speed ?? 1) !== 1;
+    const preserveSubframes = footageRate !== rate || scalar !== 1;
     // A cut ending on the last available frame can round one past the end of the file, so it starts that much sooner. One
     // that really outlasts the file keeps its start: only its end has nothing to play.
-    const latest = asset?.duration && (clip.speed ?? 1) === 1 && !clip.speedKeyframes?.length &&
+    const latest = asset?.duration && (clip.speed ?? 1) === 1 && !isRetimed(clip) &&
       clip.sourceOut <= asset.duration + 1 / rate + 1e-6
       ? Math.max(0, wholeFrame(asset.duration * footageRate) / footageRate - frames / rate) : Infinity;
     // An OTIO item's length on its track is its range's duration, before any time warp: the timeline length. A
     // LinearTimeWarp then plays that length times its scalar of footage from the range's start.
     sourceRange = framesRange(origin + Math.min(clip.sourceIn, latest), frames, rate, preserveSubframes);
-    if ((clip.speed ?? 1) !== 1) {
+    if (scalar !== 1) {
       effects.push({
         OTIO_SCHEMA: "LinearTimeWarp.1",
         name: "speed",
         effect_name: "LinearTimeWarp",
-        time_scalar: clip.speed,
+        time_scalar: scalar,
         metadata: {},
       });
     }
@@ -303,7 +310,10 @@ function otioClip(clip: Clip, frames: number, rate: number, media: Map<string, M
         // A split edit's sound is already where it plays, on its own track; this only names what moved it.
         ...(clip.kind === "media" && clip.splitEdit ? { splitEdit: clip.splitEdit } : {}),
         // Files from before this was written gave a retimed clip's range the footage's length instead.
-        ...(clip.kind === "media" && (clip.speed ?? 1) !== 1 ? { retimedLength: "timeline" } : {}),
+        ...(clip.kind === "media" && ((clip.speed ?? 1) !== 1 || isRetimed(clip)) ? { retimedLength: "timeline" } : {}),
+        // What another app's time warp can't say, for Scarlet's import.
+        ...(clip.kind === "media" && clip.reverse ? { reverse: true } : {}),
+        ...(clip.kind === "media" && clip.speedKeyframes?.length ? { speedKeyframes: clip.speedKeyframes } : {}),
       },
     },
   };
