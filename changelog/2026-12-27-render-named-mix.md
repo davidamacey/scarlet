@@ -1,0 +1,1 @@
+- A render asked for a mix that is not open in the editor is drawn with that mix’s own cut, shape and frame rate.

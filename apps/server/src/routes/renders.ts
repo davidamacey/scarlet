@@ -447,7 +447,8 @@ export function renderRoutes(ctx: Ctx) {
     const body = await jsonBody(c, RenderRequest);
     const id = c.req.param("id");
     const attempt = requestAttempt(c.req.raw);
-    const branch = branchForAttempt(ctx, id, attempt);
+    // `?branch=` draws another mix than the open one, with its own head and settings.
+    const branch = c.req.query("branch") || branchForAttempt(ctx, id, attempt);
     const project = resolveBranchHeader(ctx, id, branch);
     const head = project.head && ctx.repos.versions.exists(project.id, project.head) ? project.head : ctx.db.transaction(() => {
       requireProjectEditAttempt(ctx, attempt, project.id);
