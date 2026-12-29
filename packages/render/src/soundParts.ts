@@ -294,7 +294,9 @@ async function writeParts(parts: { movie: Movie; from: number; to: number }[], s
     size += n;
   }
   const lasts = ticks.reduce((sum, n) => sum + n, 0), { stbl, minf, mdia } = first;
-  check(lasts === samples + FRAME && size < 2 ** 31);
+  // The encoder's priming, then the sound. Some builds of FFmpeg trim the last packet to where the sound ends and others
+  // leave it whole (9.1 does); the edit list says where the sound ends either way.
+  check(lasts >= samples + FRAME && lasts < samples + 2 * FRAME && size < 2 ** 31);
   // Which packets need the one before them to be decoded: all of them.
   const groups = has(stbl, "sbgp"), described = has(stbl, "sgpd");
   check(!groups || (groups.length === 28 && groups.readUInt32BE(16) === 1 && groups.readUInt32BE(20) === first.sizes.length));
