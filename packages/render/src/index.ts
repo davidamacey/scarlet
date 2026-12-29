@@ -23,6 +23,8 @@ export { joinedSoundRevised, loudnessReady, renderProgramAudio, resolveLoudness 
 export * from "./graph.js";
 export * from "./webmAlpha.js";
 export * from "./render.js";
+export * from "./exportFormats.js";
+export * from "./chapters.js";
 export * from "./renderEta.js";
 export * from "./segments.js";
 export { captionFaces, captionFontStamps, captionFonts, readsRangeInRgb, type CaptionFace, type CaptionFonts } from "./segmentKey.js";

@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { open, stat, type FileHandle } from "node:fs/promises";
-import { FFMPEG_BASE_ARGS, fnum, resolveFfmpeg } from "./exec.js";
+import { FFMPEG_BASE_ARGS, rateArg, resolveFfmpeg } from "./exec.js";
 import { removeTemporary } from "./heldFile.js";
 import { embedPngText } from "./pngMeta.js";
 
@@ -32,8 +32,8 @@ export class FrameEncoder {
       ...FFMPEG_BASE_ARGS, "-y",
       // Chrome supplies complete PNGs at a known rate. Probe only the first packet
       // and decode as each arrives instead of queuing full-size pictures per core.
-      "-f", "image2pipe", "-probesize", "32", "-c:v", "png", "-threads:v", "1", "-framerate", fnum(opts.fps), "-i", "pipe:0",
-      ...opts.codecArgs, "-r", fnum(opts.fps), "-an", typeof output === "string" ? output : "pipe:1",
+      "-f", "image2pipe", "-probesize", "32", "-c:v", "png", "-threads:v", "1", "-framerate", rateArg(opts.fps), "-i", "pipe:0",
+      ...opts.codecArgs, "-r", rateArg(opts.fps), "-an", typeof output === "string" ? output : "pipe:1",
     ], { stdio: ["pipe", typeof output === "string" ? "ignore" : "pipe", "pipe"], windowsHide: true });
     if (typeof output !== "string") {
       this.ffmpeg.stdout!.on("data", (chunk: Buffer) => {

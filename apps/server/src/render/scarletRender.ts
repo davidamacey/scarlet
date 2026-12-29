@@ -8,7 +8,7 @@ import { previewPictures, previewSound } from "../services/previewPictures.js";
 import { copyFile, stat } from "node:fs/promises";
 import * as R from "@scarlet/render";
 import { originalPlaybackType } from "../files.js";
-import { clipRange, rangesOverlap, sha256, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { clipRange, rangesOverlap, sha256, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { ProbeResult, RenderAdapter, RenderOptions, WaveformCache, WaveformData } from "./adapter.js";
 
 /** Where the renderer's own diagnostic lines go: the engine sets it to its log at startup. */
@@ -189,7 +189,10 @@ export const scarletRenderAdapter: RenderAdapter = {
         opts.onWarning?.("Could not copy the mixed sound. Trying the video preview.");
       }
     }
-    const { encoder, rendered, warnings, captionFallback } = await R.renderFullCached(inputs, timeline, cacheDir, outputPath, {
+    // Another format is made from the same sections (`renderExport`). The plain H.264 export stays as it was.
+    const render = opts.output && R.needsExportConversion(opts.output) ? R.renderExport : R.renderFullCached;
+    const { encoder, rendered, warnings, captionFallback } = await render(inputs, timeline, cacheDir, outputPath, {
+      ...opts.output,
       temporaryLevels: opts.temporaryLevels,
       exportHeight: opts.exportHeight,
       exportRange: opts.exportRange,
@@ -223,6 +226,9 @@ export const scarletRenderAdapter: RenderAdapter = {
     });
     if (captionFallback) opts.onCaptionFallback?.();
     for (const warning of warnings) opts.onWarning?.(warning);
+    if (opts.chapters && /\.(mp4|mov|m4a)$/i.test(outputPath)) {
+      await R.addChapters(outputPath, R.chapterList(timeline, opts.exportRange ?? { start: 0, end: timelineDuration(timeline) }), { signal: opts.signal });
+    }
     return { encoder, rendered };
   },
 };

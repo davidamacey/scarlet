@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isLinkedMedia, mediaFilePath, type CaptionFonts } from "@scarlet/render";
 import type { Render, ResourcePressure, StorageDisk } from "@scarlet/shared";
-import { newId, spanningSections, stableStringify, timelineDuration, type MediaAsset, type Project, type TimeRange } from "@scarlet/timeline";
+import { EXPORT_EXTENSIONS, newId, spanningSections, stableStringify, timelineDuration, type MediaAsset, type Project, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { conflict } from "../errors.js";
@@ -152,6 +152,11 @@ function jobFor(render: Render, media: readonly MediaAsset[] = []): RenderJob {
 function beforeRead(project: Project, unread: readonly MediaAsset[]): Project {
   const colors = new Map(unread.map(asset => [asset.id, asset.color]));
   return { ...project, media: project.media.map(asset => colors.has(asset.id) ? { ...asset, color: colors.get(asset.id) } : asset) };
+}
+
+/** The ending of the file a render writes: an MP4, unless an export asked for another format. */
+function outputExtension(render: Pick<Render, "exportOptions">): string {
+  return EXPORT_EXTENSIONS[render.exportOptions?.format ?? "h264"];
 }
 
 function isFullPreview(render: Pick<Render, "kind" | "quality">): boolean {
@@ -318,7 +323,7 @@ export class RenderQueue {
           if (render.demandPid) {
             // Windows refuses while another program holds the file. The render is given up either way.
             try {
-              rmSync(join(this.ctx.paths.renders(render.projectId), `${render.id}.mp4`), { force: true });
+              rmSync(join(this.ctx.paths.renders(render.projectId), `${render.id}.${outputExtension(render)}`), { force: true });
             } catch (error) {
               this.ctx.log(`[render] ${render.id} couldn’t remove the file its engine left unfinished: ${errorMessage(error)}`);
             }
@@ -843,13 +848,14 @@ export class RenderQueue {
   /** A cached export needs the same host save as a freshly encoded one, even if the requesting computer drops out. */
   private completeVideoExport(render: Render) {
     if (render.export?.onHost) this.ctx.db.afterCommit(() => autoSaveHostRender(this.ctx, render));
+    const extension = outputExtension(render);
     logActivity(this.ctx, {
       projectId: render.projectId,
       actor: { type: "scarlet", name: "Scarlet" },
       type: "export.completed",
-      summary: "Exported video (.mp4)",
+      summary: `Exported video (.${extension})`,
       data: {
-        format: "mp4",
+        format: extension,
         renderId: render.id,
         version: render.version,
         kind: render.kind,
@@ -1495,7 +1501,7 @@ export class RenderQueue {
       const dir = this.ctx.paths.renders(project.id);
       mkdirSync(dir, { recursive: true });
       const uniqueOutput = render.demandPid || render.kind === "full" || render.kind === "export" || ((render.kind === "segment" || render.kind === "playback") && render.quality === "preview");
-      const file = uniqueOutput ? `${render.id}.mp4` : `${render.key}.mp4`;
+      const file = `${uniqueOutput ? render.id : render.key}.${outputExtension(render)}`;
       const output = join(dir, file);
       if (uniqueOutput) unpublished = output;
       let last = 0, lastBus = 0, progress = 0;
@@ -1544,6 +1550,7 @@ export class RenderQueue {
           exportHeight: render.height, exportRange: render.range ?? undefined, omitCaptions: render.exportOptions?.omitCaptions,
           best: render.exportOptions?.bestQuality,
           accelerateHdrExports: render.accelerateHdrExports,
+          output: render.exportOptions,
         } : {};
         const worker = this.running.get(id);
         const fullPreview = isFullPreview(render);
@@ -1557,6 +1564,7 @@ export class RenderQueue {
         const fullConcurrency = fullPreview && !render.export ? (render.hdrPreview ? 1 : Math.min(most, BACKGROUND_SLOTS)) : most;
         encoding = await this.ctx.render.renderFullCached(project, timeline, this.ctx.paths.segments(project.id), output, {
           ...opts, ...custom, concurrency: fullConcurrency,
+          chapters: isVideoExport(render),
           automaticConcurrency: !this.ctx.settings().render.concurrencyChosen,
           shortPreviewRuns: this.priority(job) === Priority.FullCache && !!job.restartDelay,
           beforePictureBatch: worker ? signal => this.acquirePictureBatch(worker, fullPreview, signal) : undefined,
@@ -1628,7 +1636,7 @@ export class RenderQueue {
         let mode: string;
         if (encoding.encoder === "copy") mode = "copied original video";
         else if (encoding.rendered === 0) mode = "assembled cached video";
-        else mode = (["libx264", "libx265"].includes(encoding.encoder) ? "software encoder " : "hardware encoder ") + encoding.encoder;
+        else mode = (/_(nvenc|qsv|amf|videotoolbox|mf)$/.test(encoding.encoder) ? "hardware encoder " : "software encoder ") + encoding.encoder;
         this.ctx.log(`[render] ${id} export video: ${mode}`);
       }
     } catch (e) {

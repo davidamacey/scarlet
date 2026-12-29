@@ -59,6 +59,7 @@ const TYPES: Record<string, string> = {
   ".jpeg": "image/jpeg",
   ".png": "image/png",
   ".gif": "image/gif",
+  ".tar": "application/x-tar",
   ".webp": "image/webp",
   ".svg": "image/svg+xml",
   ".ico": "image/x-icon",
@@ -208,8 +209,8 @@ function streamResponse(req: Request, stream: Readable, { status, headers, start
 }
 
 /** Stream the same descriptor the caller verified. Reopening the path could serve a replacement file. */
-export function serveOpenVideo(req: Request, file: FileHandle, size: number): Response {
-  const selection = fileRange(req, size, "video/mp4", "private, no-store");
+export function serveOpenVideo(req: Request, file: FileHandle, size: number, type = "video/mp4"): Response {
+  const selection = fileRange(req, size, type, "private, no-store");
   if (selection instanceof Response) {
     void file.close().catch(() => {});
     return selection;

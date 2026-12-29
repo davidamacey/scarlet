@@ -18,7 +18,7 @@
  * from those clips and from audio tracks, mixed. No transforms, fades, captions
  * or colour clips (gaps render black/silent).
  */
-import { audioMapArgs, LOCAL_MEDIA_INPUT, extractWaveformFull as decodeWaveform, hashFile, logReason, logRender, mediaFilePath, renderPlaybackSegment, type LogConversion, type SdrLook, type WaveformCache as BinaryWaveformCache } from "@scarlet/render";
+import { audioMapArgs, LOCAL_MEDIA_INPUT, extractWaveformFull as decodeWaveform, hashFile, logReason, logRender, mediaFilePath, renderPlaybackSegment, type ExportOutput, type LogConversion, type SdrLook, type WaveformCache as BinaryWaveformCache } from "@scarlet/render";
 import type { RenderEngine } from "@scarlet/shared";
 import type { MediaAsset, MediaClip, MediaKind, Project, Timeline, TimeRange } from "@scarlet/timeline";
 import { clipEnd, pictureOrder, timelineDuration, timelineToSource } from "@scarlet/timeline";
@@ -75,6 +75,10 @@ export interface RenderOptions {
   /** Original quality preserves HDR and uses 320 kb/s sound. */
   best?: boolean;
   accelerateHdrExports?: boolean;
+  /** An export's format, frame rate and bitrate, when it asks for other than H.264. */
+  output?: ExportOutput;
+  /** Write the timeline's chapter markers into the finished file. */
+  chapters?: boolean;
   /** Output height in px (width follows the project aspect). Defaults to project height. */
   height?: number;
   /** Extra font directories searched before OS defaults (e.g. style guide and attachment fonts). */

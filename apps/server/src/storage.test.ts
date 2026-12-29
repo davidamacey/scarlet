@@ -135,6 +135,8 @@ it("clears reusable segments, finished renders, proxies, and unused graphics whi
   for (const file of [
     ...generated.map(f => join(paths.segments(id), f)),
     join(paths.renders(id), clearableRender),
+    // An export of the sound alone is cleared like a video.
+    join(paths.renders(id), "rnd_sound001.wav"),
     join(paths.proxies(id), clearableProxy),
     ...protectedFiles,
   ]) writeFileSync(file, "data");
@@ -165,7 +167,7 @@ it("clears reusable segments, finished renders, proxies, and unused graphics whi
   const snapshot = await (await api("GET", "/storage")).json();
   expect(snapshot.disk?.totalBytes).toBeGreaterThan(0);
   expect(snapshot.projects[0].segments.sort()).toEqual(generated.sort());
-  expect(snapshot.projects[0].renders).toEqual([clearableRender]);
+  expect(snapshot.projects[0].renders.sort()).toEqual([clearableRender, "rnd_sound001.wav"]);
   expect(snapshot.projects[0].proxies.sort()).toEqual([clearableProxy, clearableProxyDir].sort());
   expect(snapshot.projects[0].unusedGraphics).toEqual([{ mediaId: "med_draft", mediaFile: "med_draft.mov", graphicDir: "gfx_draft" }]);
 
@@ -183,6 +185,7 @@ it("clears reusable segments, finished renders, proxies, and unused graphics whi
   expect((await clear()).status).toBe(200);
   expect(generated.some(f => existsSync(join(paths.segments(id), f)))).toBe(false);
   expect(existsSync(join(paths.renders(id), clearableRender))).toBe(false);
+  expect(existsSync(join(paths.renders(id), "rnd_sound001.wav"))).toBe(false);
   expect(existsSync(join(paths.proxies(id), clearableProxy))).toBe(false);
   expect(existsSync(join(paths.proxies(id), clearableProxyDir))).toBe(false);
   expect(existsSync(join(paths.media(id), "med_draft.mov"))).toBe(false);

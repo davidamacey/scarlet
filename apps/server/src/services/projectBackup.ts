@@ -57,7 +57,7 @@ async function finalVideo(ctx: Ctx, projectId: string, name: string, head: strin
   const row = ctx.db.prepare(`SELECT json_extract(json, '$.path') AS path FROM renders
     WHERE project_id=? AND version=? AND state='done' AND kind IN ('full','export')
       AND json_extract(json, '$.quality')='delivery' AND json_extract(json, '$.range') IS NULL
-      AND json_extract(json, '$.audioOnly') IS NOT 1 AND json_extract(json, '$.path') IS NOT NULL
+      AND json_extract(json, '$.audioOnly') IS NOT 1 AND json_extract(json, '$.path') LIKE '%.mp4'
     ORDER BY COALESCE(json_extract(json, '$.finishedAt'), created_at) DESC LIMIT 1`).get(projectId, head) as {path: string} | undefined;
   if (!row || !/^[a-zA-Z0-9_-]+\.mp4$/i.test(row.path)) return;
   const file = inside(checkedProjectDir(ctx, projectId), "renders/" + row.path);
