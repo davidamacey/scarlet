@@ -7,9 +7,9 @@ import type { BigIntStats } from "node:fs";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { basename, extname, join, posix, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
-import { cachedMediaHeaders, extractFrame, isLinkedMedia, isStillAsset, LOCAL_MEDIA_INPUT, removeTemporary, renameWithRetry, resolveMediaFileAsync, restoredTransitionFile, toneMapRevision, type FfprobeOutput } from "@scarlet/render";
+import { cachedMediaHeaders, extractFrame, isLinkedMedia, isStillAsset, LOCAL_MEDIA_INPUT, parseRate, removeTemporary, renameWithRetry, resolveMediaFileAsync, restoredTransitionFile, toneMapRevision, type FfprobeOutput } from "@scarlet/render";
 import {
-  captionTracks, exactRate, fitExportName, handoffFileNames, handoffLosses, handoffRateWarnings, handoffReadMe, isDropFrameRate,
+  captionTracks, exactRate, fitExportName, handoffFileNames, handoffLosses, handoffRateWarnings, handoffReadMe, isDropFrameRate, recordingRate,
   styledCaptionFile, parseColor, timecodeFrames, timelineDuration, timelineToSrt, timeReferenceStart, toFcpxml, toOtio, toPremiereXml, usedMedia, type HandoffSource, type Project, type Timeline,
 } from "@scarlet/timeline";
 import type { HandoffFile, HandoffResponse } from "@scarlet/shared";
@@ -45,12 +45,12 @@ async function probeForHandoff(file: string, info: BigIntStats, signal?: AbortSi
     // A recorder writes when its sound starts in the WAV's Broadcast header instead.
     const timeReference = timecode || json.format?.format_name !== "wav" ? undefined : Number(json.format.tags?.time_reference);
     return { timecode, timeReference, audioStreams: audio.length, channels: audio[0]?.channels, sampleRate: Number(audio[0]?.sample_rate) || undefined,
-      audioStreamChannels: audio.map(stream => stream.channels || 2) };
+      audioStreamChannels: audio.map(stream => stream.channels || 2), baseRate: parseRate(video?.r_frame_rate) || undefined };
   } catch (error) {
     signal?.throwIfAborted();
     // A file ffprobe can't read still goes in the folder; it starts at zero.
     unreadable?.((error as Error)?.message ?? String(error));
-    return { audioStreams: undefined, channels: undefined, sampleRate: undefined, timecode: undefined, timeReference: undefined };
+    return { audioStreams: undefined, channels: undefined, sampleRate: undefined, timecode: undefined, timeReference: undefined, baseRate: undefined };
   }
 }
 
@@ -109,7 +109,7 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
       unreadable++;
       ctx.log(`[export] hand-off of ${logId(project.id)}: ffprobe couldn’t read ${logId(asset.id)}, so it starts at zero: ${clip(reason)}`);
     });
-    const rate = asset.kind === "video" || asset.kind === "graphic" ? exactRate(asset.fps ?? project.settings.fps).rate : undefined;
+    const rate = asset.kind === "video" || asset.kind === "graphic" ? recordingRate(asset.fps ?? project.settings.fps, probed.baseRate) : undefined;
     const tcRate = rate ?? exactRate(project.settings.fps).rate;
     const frames = probed.timecode ? timecodeFrames(probed.timecode, tcRate) : undefined;
     sources.set(asset.id, {

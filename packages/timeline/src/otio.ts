@@ -4,7 +4,7 @@
  * Resolve understands: Timeline → Stack → Track → Clip/Gap with
  * ExternalReference media.
  */
-import { holdsInFootage, sourceStart, type HandoffSource } from "./handoff.js";
+import { exactRate, holdsInFootage, sourceStart, type HandoffSource } from "./handoff.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
 import type { Project } from "./projectSchema.js";
@@ -232,7 +232,8 @@ function otioClip(clip: Clip, frames: number, rate: number, media: Map<string, M
     const copy = opts.sources?.get(clip.mediaId);
     const url = copy ? copy.url : asset ? toFileUrl(asset.path, opts.mediaRoot) : "";
     const availableDuration = asset?.duration ?? clip.sourceOut;
-    const footageRate = asset?.fps ?? rate;
+    // A variable-rate recording averages no rate another app can count in, so its hand-off copy's own rate stands in.
+    const footageRate = asset?.fps && copy?.rate && !exactRate(asset.fps).standard ? copy.rate.num / copy.rate.den : asset?.fps ?? rate;
     // Another app counts a file's times from its timecode, such as 01:00:00:00. A camera's file starts on one of its own
     // frames, but a recorder's sound can start between two. The file and its shots then count from the same one, or
     // rounding could put a shot a frame out.

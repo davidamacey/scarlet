@@ -32,6 +32,17 @@ export function exactRate(fps: number): { rate: ExactRate; standard: boolean } {
   return { rate: best, standard: Math.abs(best.num / best.den - fps) < 0.01 };
 }
 
+/**
+ * The rate to describe a recording at. A phone or screen recording of variable frame rate averages a rate no camera
+ * runs at; `base`, the stream's own rate (ffprobe's `r_frame_rate`), is the one it was recorded against.
+ */
+export function recordingRate(average: number, base?: number): ExactRate {
+  const measured = exactRate(average);
+  if (measured.standard || !base) return measured.rate;
+  const own = exactRate(base);
+  return own.standard ? own.rate : measured.rate;
+}
+
 /** Drop-frame timecode is counted at 29.97 and 59.94 (and their doubles). */
 export function isDropFrameRate(rate: ExactRate): boolean {
   return rate.den === 1001 && rate.num % 30000 === 0;

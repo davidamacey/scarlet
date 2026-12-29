@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyOps, createProject, emptyTimeline, exactRate, handoffFileNames, handoffLosses, handoffReadMe, makeMediaClip,
-  makeTrack, timecodeFrames, timeReferenceStart, toFcpxml, toOtio, toPremiereXml, timelineFromKeepRanges, trackLayers, type HandoffSource,
+  makeTrack, recordingRate, timecodeFrames, timeReferenceStart, toFcpxml, toOtio, toPremiereXml, timelineFromKeepRanges, trackLayers, type HandoffSource,
   type MediaClip, type Timeline,
 } from "./index.js";
 
@@ -27,6 +27,24 @@ describe("rates and timecode", () => {
     expect(exactRate(29.97)).toEqual({ rate: { num: 30000, den: 1001 }, standard: true });
     expect(exactRate(25)).toEqual({ rate: { num: 25, den: 1 }, standard: true });
     expect(exactRate(29.83).standard).toBe(false);
+  });
+
+  it("describes a variable-rate recording at its stream's own rate, not the one nearest its average", () => {
+    // A phone recording made at 30 fps that dropped frames averages 20.149.
+    expect(recordingRate(20.149, 30)).toEqual({ num: 30, den: 1 });
+    // A steady recording keeps its average, whatever tick rate the container names.
+    expect(recordingRate(30000 / 1001, 90000)).toEqual({ num: 30000, den: 1001 });
+    expect(recordingRate(25, 50)).toEqual({ num: 25, den: 1 });
+    // Neither is a rate an editing app makes: the nearest to the average, as before.
+    expect(recordingRate(29.83, 1000)).toEqual({ num: 30000, den: 1001 });
+    expect(recordingRate(20.149)).toEqual({ num: 24000, den: 1001 });
+
+    const project = project30();
+    project.media[0]!.fps = 20.149;
+    const otio = toOtio(project, timelineFromKeepRanges(project.id, "cam", [{ start: 1, end: 3 }]),
+      { sources: new Map([["cam", source({ rate: { num: 30, den: 1 } })]]) }) as {
+      tracks: { children: Array<{ children: Array<{ media_references: { DEFAULT_MEDIA: { available_range: { duration: { rate: number } } } } }> }> } };
+    expect(otio.tracks.children[0]!.children[0]!.media_references.DEFAULT_MEDIA.available_range.duration.rate).toBe(30);
   });
 
   it("counts timecode in frames, dropping frame numbers for drop-frame", () => {
