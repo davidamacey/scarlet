@@ -36,7 +36,7 @@ export function stepPieces() {
      */
     named(ops: readonly ProposedOp[], written: readonly ProposedOp[]): ProposedOp[] | undefined {
       // The sound a J or L cut puts beside a piece is named after it (`splitJoinOps`).
-      const names = new Set(written.flatMap(op => "clipId" in op ? [op.clipId, op.clipId.replace(/_audio_*$/, "")] : []));
+      const names = new Set(written.flatMap(op => "clipId" in op && op.clipId ? [op.clipId, op.clipId.replace(/_audio_*$/, "")] : []));
       // A piece cut from another needs that one's id first.
       for (const { split } of made.toReversed()) if (names.has(split.newClipId)) names.add(split.clipId);
       const splits = made.filter(({ split }) => names.has(split.newClipId));

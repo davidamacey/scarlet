@@ -20,6 +20,7 @@ import { removeTemporary } from "./heldFile.js";
 import { copyOriginalPicture, wholeOriginalPicture } from "./pictureCopy.js";
 import { deliveryRuns, nativeMovie, nativePictureKey, nativeUhdDelivery, pictureConcurrency } from "./nativeMovie.js";
 import { sectionClock } from "./masterSound.js";
+import { played } from "./compound.js";
 import { renderProgramAudio, renderSectionSound } from "./programAudio.js";
 import { outputSize, renderRange, type RenderOptions } from "./render.js";
 import { RenderEtaEstimator, segmentComplexity } from "./renderEta.js";
@@ -360,6 +361,7 @@ async function renderWithSound(signal: AbortSignal | undefined, picture: (signal
  * Resolves with the render's warnings. The type leaves room for a stand-in that resolves with nothing.
  */
 export async function renderPlaybackSegment(project: Project, timeline: Timeline, range: TimeRange, cacheDir: string, output: string, opts: RenderOptions): Promise<PlaybackSegmentResult | void> {
+  ({ project, timeline } = played(project, timeline));
   const quality = "preview";
   const size = outputSize(project.settings, quality, opts.height, opts.exportHeight);
   // A hardware encoder that fails here retries the section with the next one, and finally with x264.
@@ -541,6 +543,7 @@ export async function renderFullCached(
   output: string,
   opts: CachedRenderOptions,
 ): Promise<CachedRenderResult> {
+  ({ project, timeline } = played(project, timeline));
   const quality = opts.quality ?? "preview";
   const exporting = quality === "delivery" || opts.exportHeight !== undefined;
   let last = opts;

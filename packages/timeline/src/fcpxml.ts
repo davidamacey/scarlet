@@ -5,6 +5,7 @@
  * drift against the sound. A recorder's sound can start between two frames, so times inside its file can fall there too:
  * where it sits and how long it lasts are still whole frames.
  */
+import { withoutCompounds } from "./compoundExport.js";
 import { exactRate, holdsInFootage, isDropFrameRate, isRetimed, retimeMap, sourceStartQ, type ExactRate, type HandoffSource } from "./handoff.js";
 import { firstIndexBy } from "./intervals.js";
 import { trackLayers, type LaidClip } from "./otio.js";
@@ -94,6 +95,7 @@ export interface FcpxmlOptions {
 type Layer = { clips: LaidClip[]; kind: "video" | "audio"; muted: boolean; hidden: boolean; name: string };
 
 export function toFcpxml(project: Project, timeline: Timeline, sources: Map<string, HandoffSource>, opts: FcpxmlOptions = {}): string {
+  timeline = withoutCompounds(timeline).timeline;
   const fps = project.settings.fps;
   const rate = exactRate(fps).rate;
   const frameOf = (seconds: number) => wholeFrame(seconds * rate.num / rate.den);

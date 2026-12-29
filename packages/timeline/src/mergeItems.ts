@@ -1,5 +1,6 @@
 /** Three-way merges by stable id and field: what one side changed goes onto the other, unless both changed the same thing. */
 import { sameJson as equal } from "./ids.js";
+import type { Compound, Timeline } from "./timelineSchema.js";
 
 export class HistoryConflict extends Error {}
 
@@ -20,6 +21,20 @@ export function mergeFields<T extends object>(base: T, next: T, onto: T, field: 
     else delete result[k as keyof T];
   }
   return result;
+}
+
+/** What each side did inside compound clips, clip by clip, so two of them, or two clips in one, can change at once. */
+export function mergeCompounds(base: Timeline, next: Timeline, onto: Timeline): Pick<Timeline, "compounds"> {
+  const [was, now, there] = [base, next, onto].map(tl => tl.compounds ?? []) as [Compound[], Compound[], Compound[]];
+  const compounds = mergeItems(was, now, there, (a, b, c) => ({
+    ...mergeFields(a, b, c, a.name, ["tracks", "markers"]),
+    markers: mergeItems(a.markers, b.markers, c.markers, (x, y, z) => mergeFields(x, y, z, x.id)),
+    tracks: mergeItems(a.tracks, b.tracks, c.tracks, (x, y, z) => ({
+      ...mergeFields(x, y, z, x.id, ["clips"]),
+      clips: [...mergeItems(x.clips, y.clips, z.clips, (p, q, r) => mergeFields(p, q, r, p.id))].sort((p, q) => p.timelineIn - q.timelineIn),
+    })),
+  }));
+  return { compounds: compounds.length ? compounds : undefined };
 }
 
 export function mergeItems<T extends { id: string }>(base: T[], next: T[], onto: T[], merge: (a: T, b: T, c: T) => T): T[] {

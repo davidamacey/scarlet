@@ -3,7 +3,7 @@
  * from: which clips are heard, how far before a section its sound is mixed from, and what that sound depends on.
  */
 import { hash } from "node:crypto";
-import { asHeard, clipEnd, mediaSourceWindow, snapToFrame, stableStringify, timelineDuration } from "@scarlet/timeline";
+import { asHeard, clipEnd, flattened, mediaSourceWindow, snapToFrame, stableStringify, timelineDuration } from "@scarlet/timeline";
 import type { Clip, Effect, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track } from "@scarlet/timeline";
 import { lostAtRampEnd, openedOnGap } from "./audioSeek.js";
 import { NO_INDEX } from "./streamStart.js";
@@ -47,8 +47,8 @@ export function isAudibleClip(clip: Clip, media?: ReadonlyMap<string, MediaAsset
  * measured across all audible clips on that track, and clip loudness across the full clip, so a playback section or
  * short crossfade sliver at a cut boundary gets one constant gain rather than single-pass `loudnorm` pumping room tone.
  */
-export function hasScopedLoudness(timeline: Pick<Timeline, "tracks">, media?: ReadonlyMap<string, MediaAsset>): boolean {
-  return timeline.tracks.some(track => {
+export function hasScopedLoudness(timeline: Timeline, media?: ReadonlyMap<string, MediaAsset>): boolean {
+  return flattened(timeline).tracks.some(track => {
     if (track.kind === "caption" || track.muted) return false;
     const audibleClips = track.clips.filter(clip => isAudibleClip(clip, media));
     if (!audibleClips.length) return false;
@@ -57,7 +57,7 @@ export function hasScopedLoudness(timeline: Pick<Timeline, "tracks">, media?: Re
 }
 
 /** Whether any enabled `loudnorm` is heard anywhere on the timeline (master bus, track, or clip). */
-export function hasLoudnessEffects(timeline: Pick<Timeline, "audioEffects" | "tracks">, media?: ReadonlyMap<string, MediaAsset>): boolean {
+export function hasLoudnessEffects(timeline: Timeline, media?: ReadonlyMap<string, MediaAsset>): boolean {
   return masterSoundEffects(timeline).some(isLoudnessEffect) || hasScopedLoudness(timeline, media);
 }
 

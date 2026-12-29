@@ -1,7 +1,7 @@
 import { lstat, realpath } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import { resolveFontFile, resolveLutFile, resolveWebFontFile, restoredTransitionNames, type CaptionFontWeight } from "@scarlet/render";
-import type { Effect, Timeline } from "@scarlet/timeline";
+import { tracksHeld, type Effect, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { digest, relativeFile } from "../devices/files.js";
 import type { Manifest, SnapshotFile } from "../devices/projectSnapshot.js";
@@ -22,7 +22,7 @@ function dependencies(timelines: Iterable<Timeline>) {
     }
   };
   for (const timeline of timelines) {
-    for (const track of timeline.tracks) {
+    for (const track of tracksHeld(timeline)) {
       collect(track.effects);
       for (const clip of track.clips) {
         if ("effects" in clip) collect(clip.effects);

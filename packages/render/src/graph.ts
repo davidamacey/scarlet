@@ -53,6 +53,8 @@ import { NO_INDEX, OWN_CLOCK, PICTURE_EDGE, ROUNDED, beatOf, breaksRate, counted
 import { packedGraphicPath, restoreGraphicFile } from "./graphicRestore.js";
 import { cutOut, limited, matteRead, matteShape, matteStream, pastMask, wornMask, type SubjectMask } from "./matte.js";
 import { checkedGraphicFile } from "./graphicKey.js";
+import { nestedTimeline, played } from "./compound.js";
+import { drawNest, mixNest, type DrawnNest } from "./nested.js";
 import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, hasPixelSizedEffect, hasSdrGrade, logConversionFilters, onlyColors, playedEffects, staticOnStill } from "./effects.js";
 import { convertTransfer, transferTag } from "./hdrConversion.js";
 import { canZscale, stillLookFilters, toneMapChain, type HdrTransfer, type SdrLook } from "./hdr.js";
@@ -170,6 +172,10 @@ export interface GraphOptions extends FontOptions {
   pictureOnly?: boolean;
   /** Draw this clip alone, as it is drawn among the others. */
   only?: string;
+  /** Nothing is under the pictures: the finished one is see-through where they are, and has the alpha of what they add up to. */
+  seeThrough?: boolean;
+  /** Where the levels measured inside a compound clip are kept. */
+  soundCacheDir?: string;
   /** Internal analysis filters applied to the completed picture, before the output map. */
   pictureFilter?: string;
   /** Absolute directory that relative `MediaAsset.path`s resolve against. */
@@ -315,7 +321,8 @@ export async function buildFilterGraph(
   const tmp = await fs.mkdtemp(path.join(opts.tempDir ?? os.tmpdir(), "scarlet-graph-"));
   const cleanup = () => removeTemporary(tmp);
   try {
-    return await writeFilterGraph(project, timeline, range, opts, tmp, cleanup);
+    const read = played(project, timeline);
+    return await writeFilterGraph(read.project, read.timeline, range, opts, tmp, cleanup);
   } catch (e) {
     await cleanup();
     throw e;
@@ -353,6 +360,7 @@ async function writeFilterGraph(
   const untimed = !opts.audioOnly && await forgetsRate(opts.ffmpegPath);
   // From 7 on, asking for the format in these colours makes every step before it agree on them.
   const inVideoColors = (format: string) => `format=${format}${old ? "" : ":color_spaces=bt709:color_ranges=tv"},${VIDEO_COLORS}`;
+  const videoFormat = opts.seeThrough ? "yuva420p" : "yuv420p";
   /** Black, white and grey are the same in every standard. */
   const neutral = (color: string) => /^(?:black|white|0x(..)\1\1)(?:@|$)/i.test(color);
   /** Hold one picture of a colour as long as its source would: a tick rounded to microseconds must precede the end, even at a fractional cut. */
@@ -503,16 +511,16 @@ async function writeFilterGraph(
     // FFmpeg reads and draws a layer in the range and matrix of the picture under it. Without a label on the canvas
     // they were the first layer's, and a section of full-range footage or of a photo came out unlike the ones beside it.
     // A colour is made in RGB and converted, once.
-    const background = ffColor(timeline.background);
+    const background = opts.seeThrough ? "black@0" : ffColor(timeline.background);
     const canvas = hdrOutput ? /^(black|0x000000|#000000)$/i.test(background)
       ? "format=yuv420p10le," + hdrTags : convertTransfer("sdr", hdrOutput).join(",")
-      : neutral(background) ? inVideoColors("yuv420p") : ["format=rgb24", "trim=end_frame=1", ...fromRgb("yuv420p"), ...repeatColor(D)].join(",");
+      : neutral(background) ? inVideoColors(videoFormat) : ["format=rgb24", "trim=end_frame=1", ...fromRgb("yuv420p"), ...repeatColor(D)].join(",");
     lines.push(`color=c=${background}:s=${W}x${H}:r=${fnum(fps)}:d=${fnum(D)},${canvas}[base]`);
   }
   let stack = "[base]";
   // Only the initial stack of plain pictures has a known, opaque canvas beneath it.
   const copyCanvas = !!opts.copyOpaque && !!opts.pictureOnly && !opts.singleFrame && !hdrOutput && !frameAspect &&
-    parseColor(timeline.background)?.alpha === 1;
+    !opts.seeThrough && parseColor(timeline.background)?.alpha === 1;
   let opaqueStack = stack;
   const audioLabels: string[] = [];
   const includeAudio = !opts.singleFrame && !opts.pictureOnly;
@@ -530,6 +538,18 @@ async function writeFilterGraph(
     multiply: "multiply",
     overlay: "overlay",
     add: "addition",
+  };
+
+  /** Change the colours of the stack. What is see-through in it stays so, which the filters that do it don't keep. */
+  const onColors = async (change: () => void | Promise<void>) => {
+    if (!opts.seeThrough) return change();
+    const [colors, whole, mask, changed, out] = [label("sc"), label("sa"), label("sm"), label("sf"), label("s")], before = stack;
+    stack = colors;
+    await change();
+    if (stack === colors) { stack = before; return; }
+    lines.push(`${before}split=2${whole},format=yuv420p${colors}`, `${whole}alphaextract${mask}`,
+      `${stack}format=yuv420p${changed}`, `${changed}${mask}alphamerge,format=yuva420p${out}`);
+    stack = out;
   };
 
   /** Lay `layer` over the stack where its transform, at `localT`, and its transition `moves` put it. */
@@ -574,9 +594,16 @@ async function writeFilterGraph(
       }
       lines.push(`${topRgb}${rgb}${topC}`);
       lines.push(`${topA}${hdrOutput ? "extractplanes=a" : "alphaextract"}${alphaM}`);
-      lines.push(`${stack}split=2${botOrig}${botC0}`);
+      const botA = opts.seeThrough ? label("boa") : "";
+      lines.push(`${stack}split=${botA ? 3 : 2}${botOrig}${botC0}${botA}`);
       lines.push(`${botC0}${rgb}${botC}`);
-      const mix = `${botC}${topC}blend=all_mode=${ffMode}:enable='${enable}'`;
+      // Where the ground is see-through there is nothing to mix with, and the layer is as it is.
+      let mix = `${botC}${topC}blend=all_mode=${ffMode}:enable='${enable}'`;
+      if (opts.seeThrough) {
+        const [upper, lone, mixed, share] = [label("blu"), label("bln"), label("blx"), label("bls")];
+        lines.push(`${topC}split=2${upper}${lone}`, `${botA}alphaextract,format=gbrp${share}`, `${botC}${upper}blend=all_mode=${ffMode}:enable='${enable}'${mixed}`);
+        mix = `${lone}${mixed}${share}maskedmerge`;
+      }
       if (hdrOutput) {
         // alphamerge would take the picture down to eight bits, so its planes are joined instead (`repeatCoverageAlpha`).
         const yuv = [label("bmy"), label("bmu"), label("bmv")].join("");
@@ -1270,7 +1297,7 @@ async function writeFilterGraph(
   const sharedReads = opts.indexedInputs && opts.pictureOnly && !opts.singleFrame &&
     (!opts.decoder || opts.decoder.endsWith("-hevc")) && W * H <= 1920 * 1080
     ? await adjacentPictureReads(timeline, range, media, fps, covered, verifiedProbe, async (clip, asset, p, effects) => {
-      if (motionsOf(clip.id).length) return false;
+      if (motionsOf(clip.id).length || nestedTimeline(asset)) return false;
       if (hdrOutput || !opts.pictureSource) return true;
       // The analyzer only passes normal-speed, matching-rate shots. A delayed
       // video track needs its actual visible window calculated below instead.
@@ -1300,17 +1327,17 @@ async function writeFilterGraph(
         continue;
       }
       if (clip.kind === "adjustment") {
-        if (showVideo) await adjust(clip, p);
+        if (showVideo) await onColors(() => adjust(clip, p));
         continue;
       }
       if (clip.kind !== "media") continue;
 
-      const asset = media.get(clip.mediaId);
+      let asset = media.get(clip.mediaId);
       if (!asset) {
         warn(`clip ${clip.id}: media ${clip.mediaId} not in project; skipped`);
         continue;
       }
-      const file = mediaPath(asset);
+      let file = mediaPath(asset);
       const still = isStillAsset(asset, file);
       const freeze = Boolean(clip.freezeFrame);
       const reversed = Boolean(clip.reverse) && !freeze;
@@ -1327,6 +1354,15 @@ async function writeFilterGraph(
       const audioSrcDur = !heard || still || freeze ? 0 : audioWindow.duration;
       const wantAudio = includeAudio && !freeze && !track.muted && clip.volume > 0 && !transitions.layers.has(clip.id) && holdsSample(audioSrcDur, SR) && (await hasAudio(asset, file));
       if (!wantVideo && !wantAudio) continue;
+      // A compound clip's file is of the part that is read, so it begins at a later second of the clip, as a preview copy can.
+      const inside = nestedTimeline(asset);
+      const nest = inside && { project, timeline: inside, opts, build: buildFilterGraph, warn, dir: tmp, signal: opts.signal };
+      let drawn: DrawnNest | undefined;
+      if (nest && wantVideo) {
+        if (hdrOutput) warn(`The compound clip “${asset.name}” is in standard range in this HDR video, as what is set on it is done to its finished picture`);
+        drawn = await drawNest(nest, asset, clip, clipEffects, freeze ? { start: clip.sourceIn, end: clip.sourceIn } : win, W, H);
+        ({ asset, file } = drawn);
+      }
 
       const srcStart = freeze ? clip.sourceIn : win.start;
       const moving = wantVideo && asset.kind === "video" && !still, steady = hasSteadyRate(asset);
@@ -1430,7 +1466,7 @@ async function writeFilterGraph(
           pictureDuration = next - first;
         }
         let proxy: { file: string; start: number } | undefined;
-        if (!clip.sphericalCamera && !hdrOutput && opts.pictureSource && !still && !(freeze && opts.singleFrame) && !reversed && !ramped) {
+        if (!clip.sphericalCamera && !hdrOutput && opts.pictureSource && !drawn && !still && !(freeze && opts.singleFrame) && !reversed && !ramped) {
           // Only a preview reads a copy, and draws a blur on it at the copy's size (`pixelScale`).
           const needed = proxyHeightForClip(clip, asset, W, H, track.effects, true);
           // A moving preview may stretch a copy a little; a still is read at the size it's shown.
@@ -1451,7 +1487,7 @@ async function writeFilterGraph(
           else proxy = undefined;
         }
         // A file that promises a steady rate can stand still all the same. Its copy tells without opening the original.
-        if (moving && steady && promisesRate(file) && !shared) {
+        if (moving && steady && !drawn && promisesRate(file) && !shared) {
           let probe = proxy && await probeMedia(proxy.file, { ffprobePath: opts.ffprobePath, signal: opts.signal }).catch(() => undefined);
           // One made before still parts were kept in it can stop at the first long one.
           if (proxy && (pictureEnd(probe) ?? Infinity) + proxy.start < Math.min(win.end, (asset.duration ?? Infinity) - PICTURE_EDGE) - 1.5 / asset.fps!) proxy = undefined;
@@ -1566,7 +1602,7 @@ async function writeFilterGraph(
         const photo = inTiles ? await probeAsset(asset) : undefined;
         const tiles = photo?.tiles;
         // FFmpeg joins a photo's tiles for one clip of an input and gives the next a single tile, so each clip opens its own.
-        const input = proxy?.file ?? file, inputSeek = Math.max(0, pictureSeek - (proxy?.start ?? 0));
+        const input = proxy?.file ?? file, inputSeek = Math.max(0, pictureSeek - (proxy?.start ?? drawn?.start ?? 0));
         const sharedFrom = !shared ? 0 : onBeat ? pictureAt(shared.start, rate, own, firstPicture) : shared.start / fps;
         const early = !still && (loose || (asset.kind === "video" && NO_INDEX.test(input))) ? await onScreenSeek(input, inputSeek, opts) : undefined;
         const from = shared ? sharedFrom : early?.from ?? inputSeek + lag;
@@ -1620,7 +1656,7 @@ async function writeFilterGraph(
           const stored = still ? undefined : read ?? await probeRead();
           const size = proxy ? stored : photo ?? (asset.width && asset.height ? asset : stored);
           const { width = W, height = H } = size ?? {};
-          const maskFile = mediaPath(maskAsset), opened = matteRead(subject, maskAsset, still ? 0 : from + (proxy?.start ?? 0));
+          const maskFile = mediaPath(maskAsset), opened = matteRead(subject, maskAsset, still ? 0 : from + (proxy?.start ?? drawn?.start ?? 0));
           // Each clip reads its own, as a stream can be read once.
           const maskIdx = addInput(opened.args, maskFile, opened.start > 0 ? await seekInput(maskFile, opened.start, opts) : undefined, false);
           matte = { worn: subject, width, height, pixFmt: stored?.pixFmt, unpaired, ...matteStream({
@@ -1702,8 +1738,11 @@ async function writeFilterGraph(
           : ramped
             ? sound.duration + lateSrc
             : (audio.vis + late) * speed;
-        const reads: SoundRead[] = [];
-        for (const { start, duration } of stretched?.reads ?? [{ start: audioSeek, duration: readAudioDur }]) {
+        const reads: SoundRead[] = [], wanted = stretched?.reads ?? [{ start: audioSeek, duration: readAudioDur }];
+        const mixed = nest && await mixNest(nest, clip, Math.min(...wanted.map(r => r.start)), Math.max(...wanted.map(r => r.start + r.duration)));
+        if (mixed) file = mixed.file;
+        for (const { start: from, duration } of wanted) {
+          const start = mixed ? Number(fnum(from - mixed.start)) : from;
           const input = await planAudioSeek(file, audioTrack, start, firstPicture,
             { sampleRate: SR, ffprobePath: opts.ffprobePath, signal: opts.signal });
           // The graph trims the exact source span after restoring the clock and resampling.
@@ -1752,7 +1791,7 @@ async function writeFilterGraph(
             if (streamLbl) packStreams.set(m, { label: streamLbl, mode: m.packMode });
           }
         }
-        stack = applyJoinOverlays(stack, trackOverlays, W, H, label, lines, m => packStreams.get(m), !!hdrOutput);
+        await onColors(() => { stack = applyJoinOverlays(stack, trackOverlays, W, H, label, lines, m => packStreams.get(m), !!hdrOutput); });
       }
     }
   }
@@ -1868,7 +1907,7 @@ async function writeFilterGraph(
     // takes a picture of fewer than 720 lines for BT.601, whatever matrix it names.
     const stripAmbient = hdrOutput && await canDeleteAmbientViewing(opts.ffmpegPath)
       ? ",sidedata=mode=delete:type=AMBIENT_VIEWING_ENVIRONMENT" : "";
-    const output = hdrOutput ? "format=yuv420p10le," + hdrTags + stripAmbient : inVideoColors("yuv420p");
+    const output = hdrOutput ? "format=yuv420p10le," + hdrTags + stripAmbient : inVideoColors(videoFormat);
     lines.push(`${stack}trim=duration=${fnum(D)},setpts=PTS-STARTPTS,${output}${opts.pictureFilter ? "," + opts.pictureFilter : ""}${videoLabel}`);
   }
 

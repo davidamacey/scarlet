@@ -2,6 +2,7 @@
 import { CaptionWord } from "./timelineSchema.js";
 import type { TimeRange } from "./schemaBase.js";
 import type { Clip, Marker, MediaClip, Timeline, Track } from "./timelineSchema.js";
+import { compoundTimeline, tracksPlayed } from "./compoundClips.js";
 import { applyOp, applyOpInPlace, shiftClip, type TimelineOp } from "./ops.js";
 import { slideNeighbours } from "./trimOps.js";
 import { clipEnd, findClip, findClipLocation, sourceAt, sourceToTimeline, subtractRanges } from "./time.js";
@@ -141,6 +142,21 @@ export function rebaseOp(op: TimelineOp, map: TimeMap, onto: Timeline, index = 0
     case "overwriteClip":
       if (findClip(onto, op.clip.id)) throw new RebaseConflict(`clip ${op.clip.id} already exists`, index);
       return { ...op, clip: placeClip(op.clip) };
+    case "makeCompound":
+      op.clipIds.forEach(needClip);
+      return op;
+    case "breakCompound":
+      needClip(op.clipId);
+      return op;
+    case "editCompound": {
+      const now = compoundTimeline(onto, op.compoundId), was = from && compoundTimeline(from, op.compoundId);
+      if (!now) throw new RebaseConflict(`compound clip ${op.compoundId} no longer exists in the current version`, index);
+      if (!was || sameJson(was.tracks, now.tracks) && sameJson(was.markers, now.markers)) return op;
+      // Its ops are timed by what it held, as this one is by the video.
+      const ops: TimelineOp[] = [];
+      replayOps(was, op.ops, now, () => true, fps, ops);
+      return { ...op, ops };
+    }
   }
 }
 
@@ -178,7 +194,7 @@ const playsAs = (track: Track) => track.kind === "audio" ? "sound" : "picture";
 function footageCut(before: Timeline, after: Timeline): Map<string, TimeRange[]> {
   const played = (tl: Timeline) => {
     const ranges = new Map<string, TimeRange[]>();
-    for (const track of tl.tracks) for (const c of track.clips) {
+    for (const track of tracksPlayed(tl)) for (const c of track.clips) {
       if (c.kind !== "media" || c.enabled === false) continue;
       const key = `${playsAs(track)}|${c.mediaId}`;
       const range = { start: c.sourceIn, end: c.sourceOut };
@@ -200,7 +216,7 @@ function footageCut(before: Timeline, after: Timeline): Map<string, TimeRange[]>
 function assertCutFootageStaysOut(base: Timeline, onto: Timeline, cur: Timeline, fps: number, opIndex: number) {
   const cut = new Map([...footageCut(base, onto)].map(([key, ranges]) =>
     [key, intervalCandidates(ranges, r => r.start, r => r.end)]));
-  for (const track of cur.tracks) for (const clip of track.clips) {
+  for (const track of tracksPlayed(cur)) for (const clip of track.clips) {
     if (clip.kind !== "media" || clip.enabled === false) continue;
     const played = (r: TimeRange) => (Math.min(r.end, clip.sourceOut) - Math.max(r.start, clip.sourceIn)) / (clip.speed ?? 1);
     if (cut.get(`${playsAs(track)}|${clip.mediaId}`)?.(clip.sourceIn, clip.sourceOut).some(r => played(r) > 0.5 / fps)) {
@@ -310,7 +326,7 @@ export function replayOps(base: Timeline, ops: TimelineOp[], onto: Timeline, inc
     // makeTimeMap would compare both track lists again to decide the same thing.
     const mapping: Mapping = (reuse && workingMap) || { tracksSame: sameTracks(orig, at) };
     if (reuse) workingMap = mapping;
-    const same = mapping.tracksSame && sameJson(orig.markers, at.markers);
+    const same = mapping.tracksSame && sameJson(orig.markers, at.markers) && sameJson(orig.compounds ?? [], at.compounds ?? []);
     let translated = op;
     if (!same) {
       mapping.time ??= mapping.tracksSame ? (t => t) : sourceTimeMap(orig, at, fps);

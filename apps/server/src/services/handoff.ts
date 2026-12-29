@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 import { cachedMediaHeaders, extractFrame, isLinkedMedia, isStillAsset, LOCAL_MEDIA_INPUT, parseRate, removeTemporary, renameWithRetry, resolveMediaFileAsync, restoredTransitionFile, toneMapRevision, type FfprobeOutput } from "@scarlet/render";
 import {
   captionTracks, exactRate, fitExportName, handoffFileNames, handoffLosses, handoffRateWarnings, handoffReadMe, isDropFrameRate, recordingRate,
-  styledCaptionFile, parseColor, timecodeFrames, timelineDuration, timelineToSrt, timeReferenceStart, toEdl, toFcpxml, toOtio, toPremiereXml, usedMedia, type HandoffSource, type MediaAsset, type Project, type Timeline,
+  styledCaptionFile, parseColor, timecodeFrames, timelineDuration, timelineToSrt, timeReferenceStart, toEdl, toFcpxml, toOtio, toPremiereXml, usedMedia, withoutCompounds, type HandoffSource, type MediaAsset, type Project, type Timeline,
 } from "@scarlet/timeline";
 import type { HandoffFile, HandoffResponse } from "@scarlet/shared";
 import { z } from "zod/v3";
@@ -119,8 +119,10 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
   let unreadable = 0, stillsMade = 0;
   const base = handoffFileNames([paths.basename(folder) || project.name || "Scarlet"])[0]!;
   const assets = usedMedia(project, timeline);
-  const colors = [...new Set(timeline.tracks.flatMap(track => track.clips.flatMap(clip => clip.kind === "color" && parseColor(clip.color) ? [clip.color] : [])))];
-  const packIds = [...new Set(timeline.tracks.flatMap(track => track.clips.flatMap(clip =>
+  // The timeline files are written without compound clips, so what they need a picture for is found the same way.
+  const { tracks } = withoutCompounds(timeline).timeline;
+  const colors = [...new Set(tracks.flatMap(track => track.clips.flatMap(clip => clip.kind === "color" && parseColor(clip.color) ? [clip.color] : [])))];
+  const packIds = [...new Set(tracks.flatMap(track => track.clips.flatMap(clip =>
     clip.kind === "media" && clip.transitionIn?.type === "pack" && clip.transitionIn.packId ? [clip.transitionIn.packId] : [])))];
   const packs = [];
   for (const id of packIds) {
@@ -128,7 +130,7 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
     const hit = file ? { file, pack: { fileName: basename(file), name: id, path: basename(file) } } : getTransitionPack(ctx, id);
     if (hit) packs.push(hit);
   }
-  const holds = timeline.tracks.flatMap(track => track.kind !== "video" || track.hidden ? [] :
+  const holds = tracks.flatMap(track => track.kind !== "video" || track.hidden ? [] :
     track.clips.flatMap(c => c.kind === "media" && c.enabled && c.freezeFrame ? [c] : []));
   const names = handoffFileNames([
     ...footageNames(assets),

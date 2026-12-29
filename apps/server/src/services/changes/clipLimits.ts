@@ -1,5 +1,5 @@
 import { effectKind } from "@scarlet/render";
-import { clipDuration, type Effect, type MediaAsset, type MediaClip, type Timeline, type TimelineOp } from "@scarlet/timeline";
+import { clipDuration, tracksHeld, type Effect, type MediaAsset, type MediaClip, type Timeline, type TimelineOp } from "@scarlet/timeline";
 import { badRequest } from "../../errors.js";
 
 /** The most a clip's volume may raise its sound: +24 dB, as far as a volume keyframe may (`VolumeKeyframe.db`). */
@@ -9,9 +9,9 @@ const EPS = 1e-6;
 type Asset = Pick<MediaAsset, "kind" | "duration">;
 type Fade = "audioFadeIn" | "audioFadeOut" | "videoFadeIn" | "videoFadeOut";
 
-const mediaClips = (tl: Timeline) => tl.tracks.flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media"));
+const mediaClips = (tl: Timeline) => tracksHeld(tl).flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media"));
 /** Every effect list of a timeline: its master sound, each track's and each clip's. */
-const effectLists = (tl: Timeline): Effect[][] => [tl.audioEffects ?? [], ...tl.tracks.flatMap(t => [t.effects ?? [],
+const effectLists = (tl: Timeline): Effect[][] => [tl.audioEffects ?? [], ...tracksHeld(tl).flatMap(t => [t.effects ?? [],
   ...t.clips.flatMap(c => "effects" in c ? [c.effects] : [])])];
 const changed = <K extends keyof MediaClip>(clip: MediaClip, was: MediaClip | undefined, keys: readonly K[]) =>
   !was || keys.some(k => JSON.stringify(clip[k]) !== JSON.stringify(was[k]));
@@ -36,7 +36,8 @@ export function assertClipLimits(next: Timeline, base: Timeline, asset: (mediaId
   const assetOf = (id: string) => assets.has(id) ? assets.get(id) : assets.set(id, asset(id)).get(id);
   // Each clip the ops add (true), or the fields they patch on it.
   const setBy = new Map<string, true | Set<string>>();
-  for (const op of ops ?? []) {
+  const inside = (all: readonly TimelineOp[]): TimelineOp[] => all.flatMap(op => op.op === "editCompound" ? inside(op.ops) : [op]);
+  for (const op of inside(ops ?? [])) {
     if (op.op === "addClip") setBy.set(op.clip.id, true);
     else if (op.op === "updateClip" && op.patch) {
       const keys = setBy.get(op.clipId) ?? new Set<string>();

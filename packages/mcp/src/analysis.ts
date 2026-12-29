@@ -4,7 +4,7 @@
  * No I/O here so everything is unit-testable.
  */
 import type { Clip, MediaAsset, MediaClip, Project, TimeRange, Timeline, Transcript, TranscriptWord } from "@scarlet/timeline";
-import { clipEnd, CONVERTED_LOG_CURVES, formatTimecode, mergeRanges, rangesOverlap, sourceToTimeline, timelineDuration } from "@scarlet/timeline";
+import { clipEnd, compoundsPlayed, CONVERTED_LOG_CURVES, formatTimecode, mergeRanges, rangesOverlap, sourceToTimeline, timelineDuration } from "@scarlet/timeline";
 import { isVocalFiller, normalizeTranscriptToken } from "@scarlet/shared";
 
 // ---------------------------------------------------------------------------
@@ -288,7 +288,7 @@ function summaryTime(start: number, fps: number, end?: number): string {
     : `${formatTimecode(start, fps)}–${formatTimecode(end, fps)} (${round4(start)}–${round4(end)} s)`;
 }
 
-function describeClip(clip: Clip, fps = 30): string {
+function describeClip(clip: Clip, fps = 30, compounds?: Timeline["compounds"]): string {
   const range = summaryTime(clip.timelineIn, fps, clipEnd(clip));
   const label = clip.label ? ` "${clip.label}"` : "";
   const off = clip.enabled === false ? " (disabled)" : "";
@@ -311,7 +311,8 @@ function describeClip(clip: Clip, fps = 30): string {
     const others = (clip.effects ?? []).filter(e => e.type !== "voiceCleanup" && e.enabled !== false).map(e => e.type);
     const effects = others.length ? ` effects ${others.join(",")}` : "";
     const transition = clip.transitionIn ? ` ${clip.transitionIn.type} in ${round3(clip.transitionIn.duration)} s` : "";
-    return `${clip.id}${label} ${range} <- ${clip.mediaId} ${clip.sourceIn.toFixed(2)}–${clip.sourceOut.toFixed(2)}${speed}${vol}${fades}${level}${voice}${framed}${masked}${subject}${keys}${view}${effects}${transition}${off}`;
+    const holds = compounds?.find(c => c.id === clip.mediaId);
+    return `${clip.id}${label} ${range} <- ${clip.mediaId}${holds ? ` compound clip "${holds.name}"` : ""} ${clip.sourceIn.toFixed(2)}–${clip.sourceOut.toFixed(2)}${speed}${vol}${fades}${level}${voice}${framed}${masked}${subject}${keys}${view}${effects}${transition}${off}`;
   }
   if (clip.kind === "caption") {
     return `${clip.id} ${range} caption "${truncate(clip.text, 60)}"${off}`;
@@ -342,7 +343,14 @@ export function summarizeTimeline(timeline: Timeline, fps = 30, brief?: { most: 
     const flags = [t.muted ? "muted" : "", t.hidden ? "hidden" : ""].filter(Boolean).join(", ");
     const span = short && t.clips.length ? `, ${summaryTime(Math.min(...t.clips.map(c => c.timelineIn)), fps, Math.max(...t.clips.map(clipEnd)))}` : "";
     lines.push(`Track ${t.id} (${t.kind}) "${t.name}" — ${t.clips.length} clips${span}${flags ? ` [${flags}]` : ""}`);
-    for (const c of [...t.clips].sort((a, b) => a.timelineIn - b.timelineIn)) if (shown(c)) lines.push(`  ${describeClip(c, fps)}`);
+    for (const c of [...t.clips].sort((a, b) => a.timelineIn - b.timelineIn)) if (shown(c)) lines.push(`  ${describeClip(c, fps, timeline.compounds)}`);
+  }
+  for (const compound of compoundsPlayed(timeline, timeline.tracks.map(t => ({ ...t, clips: t.clips.filter(shown) })))) {
+    lines.push(`Compound clip ${compound.id} "${compound.name}" holds ${compound.tracks.length} tracks, in its own times`);
+    for (const t of compound.tracks) {
+      lines.push(`  Track ${t.id} (${t.kind}) "${t.name}"`);
+      for (const c of [...t.clips].sort((a, b) => a.timelineIn - b.timelineIn)) lines.push(`    ${describeClip(c, fps, timeline.compounds)}`);
+    }
   }
   if (short) {
     lines.push(short.near

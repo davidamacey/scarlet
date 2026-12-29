@@ -2,6 +2,7 @@
 import { hasEffectKeys, mediaSourceWindow, opacityAt, parseColor, seeThrough, pictureOrder, planTransitions, snapToFrame, type BlendMode, type ClipMask, type ColorClip, type Effect, type MediaAsset, type MediaClip, type Project,
   type TimeRange, type Timeline, type TransformKeyframe, type TransitionMotion } from "@scarlet/timeline";
 import { resolveMediaFileAsync } from "./assetPath.js";
+import { nestedTimeline, played } from "./compound.js";
 import { hasVisibleCaptions } from "./captionCues.js";
 import type { SampleColor } from "./look.js";
 import type { CaptionPictures } from "./nativeCaptions.js";
@@ -444,6 +445,7 @@ const canvasLayer = (path: string, w: number, h: number): NativeLayer => ({ path
 
 /** Return nothing for the whole request when even one visible frame needs the reference compositor. */
 export async function nativePlan(project: Project, timeline: Timeline, opts: NativePlanOptions): Promise<NativeRequest | undefined> {
+  ({ project, timeline } = played(project, timeline));
   const { fps, sampleRate } = project.settings;
   const { start, count, format } = opts;
   const single = opts.singleFrame ?? count === 1;
@@ -540,6 +542,7 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       const asset = media.get(clip.mediaId);
       if (!asset) return fallback("missing asset");
       if (asset.kind === "audio" || clip.opacity === 0) continue;
+      if (nestedTimeline(asset)) return fallback("compound clip");
       if (clip.subjectMask) return fallback("subject mask");
       const still = isStillAsset(asset), held = still || !!clip.freezeFrame;
       const atCut = held && endsAtCut(clip, plan.timeline.tracks, fps);

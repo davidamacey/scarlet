@@ -12,9 +12,10 @@
  * A transition can only use footage the sources have, so with less than half its length either side it runs shorter
  * there, and with almost none it stays a straight cut. `joins` says what each join got, for the tool to report.
  */
+import { findCompound } from "./compoundClips.js";
 import { firstIndexBy } from "./intervals.js";
 import { shiftSphericalCamera } from "./sphericalCamera.js";
-import { clipEnd, pictureOrder, JOIN_SLACK, meets, sourceAt, sourceToTimeline } from "./time.js";
+import { clipEnd, pictureOrder, JOIN_SLACK, meets, sourceAt, sourceToTimeline, trackDuration } from "./time.js";
 import type {
   Clip, ColorClip, MediaClip, Timeline, Transition, TransitionDirection, TransitionPackMode, TransitionType,
 } from "./timelineSchema.js";
@@ -293,6 +294,11 @@ function worksWithoutHandles(t: Transition): boolean {
 }
 
 export function planTransitions(timeline: Timeline, media: ReadonlyMap<string, TransitionSource>, fps: number): TransitionPlan {
+  // A compound clip's footage is what it holds.
+  const source = (id: string): TransitionSource | undefined => {
+    const compound = media.has(id) ? undefined : findCompound(timeline, id);
+    return compound ? { kind: "video", duration: Math.max(0, ...compound.tracks.map(trackDuration)) } : media.get(id);
+  };
   const motions = new Map<string, TransitionMotion[]>();
   const layers = new Set<string>();
   const joins: TransitionJoin[] = [];
@@ -340,8 +346,8 @@ export function planTransitions(timeline: Timeline, media: ReadonlyMap<string, T
         joins.push({ ...join, start: at, end: at, note: "Nothing comes before it on its track to move from, so it stays a straight cut." });
         continue;
       }
-      const incoming = footage(clip, media.get(clip.mediaId));
-      const leaving = footage(outgoing, outgoing.kind === "media" ? media.get(outgoing.mediaId) : undefined);
+      const incoming = footage(clip, source(clip.mediaId));
+      const leaving = footage(outgoing, outgoing.kind === "media" ? source(outgoing.mediaId) : undefined);
       // The incoming picture starts early by its own lead-in, the outgoing one runs on with its own footage.
       const lead = Math.max(0, Math.min(half, incoming.before, at - outgoing.timelineIn));
       const run = Math.max(0, Math.min(half, leaving.after, clipEnd(clip) - at));

@@ -45,7 +45,6 @@ import {
   intervalCandidates,
   mediaSourceWindow,
   planPlaybackSegments,
-  pictureMedia,
   planSegments,
   previewPixelHeight,
   planTransitions,
@@ -58,6 +57,7 @@ import {
   type Timeline,
   type TimeRange,
   type TransitionJoin,
+  clipMediaIds, compoundTimeline, flattened, tracksPlayed, withTracks, type Effect,
 } from "@scarlet/timeline";
 import { engineIsAlive, type Ctx } from "../context.js";
 import { HttpError } from "../errors.js";
@@ -184,6 +184,7 @@ export async function assertFootageLasts(ctx: Ctx, project: Project, timeline: T
   files: SourceStats, signal: AbortSignal): Promise<void> {
   const media = new Map(project.media.map(asset => [asset.id, asset]));
   const used = new Map<string, number>();
+  for (const { id } of timeline.compounds ?? []) await assertFootageLasts(ctx, project, compoundTimeline(timeline, id)!, null, files, signal);
   for (const track of timeline.tracks) for (const clip of track.clips) {
     if (clip.kind !== "media") continue;
     const seen = track.kind === "video" && !track.hidden && clip.enabled !== false;
@@ -285,15 +286,15 @@ export function resolveRenderVersion(
     versions.set(key, previous);
     return previous;
   }
-  const timeline = resolveTimeline(ctx, project, version);
+  const timeline = flattened(resolveTimeline(ctx, project, version));
   const sourceIds = new Set<string>();
-  let hasLut = timeline.tracks.some(track => track.effects?.some(effect => effect.enabled && effect.type === "lut"));
+  const isLut = (effect: Effect) => effect.enabled && effect.type === "lut";
+  const hasLut = tracksPlayed(timeline).some(track => track.effects?.some(isLut) || track.clips.some(clip => "effects" in clip && clip.effects.some(isLut)));
   let hasTransitions = false;
   for (const track of timeline.tracks) for (const clip of track.clips) {
     if (clip.enabled === false) continue;
-    if ("effects" in clip && clip.effects.some(effect => effect.enabled && effect.type === "lut")) hasLut = true;
     if (clip.kind !== "media") continue;
-    for (const id of pictureMedia(clip)) sourceIds.add(id);
+    for (const id of clipMediaIds(timeline, clip)) sourceIds.add(id);
     if (track.kind === "video" && !track.hidden && clip.transitionIn) hasTransitions = true;
   }
   const entry: RenderVersion = { timeline, duration: timelineDuration(timeline), sourceIds, hasLut, hasTransitions, fullKeys: new Map(), windows: new Map() };
@@ -390,12 +391,12 @@ export function windowRenderVersion(entry: RenderVersion, range: TimeRange, sett
       if (clip.enabled === false) return false;
       const visible = transitionClips.has(clip.id) || (clip.timelineIn < range.end && clipEnd(clip) > range.start);
       if (!visible && !(audible(clip) && (wholeTrack || (clip.timelineIn < end && clipEnd(clip) > start)))) return false;
-      if (clip.kind === "media") for (const id of pictureMedia(clip)) sourceIds.add(id);
+      if (clip.kind === "media") for (const id of clipMediaIds(entry.timeline, clip)) sourceIds.add(id);
       return true;
     });
     return { ...track, clips };
   });
-  return rememberLast(entry.windows, key, { key, timeline: { ...entry.timeline, tracks }, sourceIds }, 4);
+  return rememberLast(entry.windows, key, { key, timeline: withTracks(entry.timeline, tracks), sourceIds }, 4);
 }
 
 /**

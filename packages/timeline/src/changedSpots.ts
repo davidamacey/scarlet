@@ -3,7 +3,9 @@ import type { TimeRange } from "./schemaBase.js";
 import type { CaptionClip, Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
 import { clipEnd, pictureOrder, JOIN_SLACK, meets, sourceAt, timelineDuration } from "./time.js";
 import { intervalCandidates } from "./intervals.js";
-import { stableStringify } from "./ids.js";
+import { compoundsPlayed, isCompoundClip } from "./compoundClips.js";
+import { flattened } from "./compoundPlay.js";
+import { sha256, stableStringify } from "./ids.js";
 import { keysAt } from "./adjustmentClips.js";
 import { REBASE_EPS, roundedTime, sameFrame, samePlacement, sameTracks, sourceTimeMap, type TimeMap } from "./timeMap.js";
 import { asHeard } from "./trackMix.js";
@@ -108,11 +110,11 @@ function indexedLayers(timeline: Timeline) {
         key = `${track.id}|c|${c.text}|${captionStyle}|${stableStringify({ style: c.style ?? {}, words })}`;
       } else if (c.kind === "adjustment") {
         // Its keyframes count from its start, so a cut before it leaves it as it was.
-        key = `${track.id}|a|${stableStringify({ opacity: c.opacity, ...keysAt(c, roundedTime) })}`;
+        key = `${lane(track)}|a|${stableStringify({ opacity: c.opacity, ...keysAt(c, roundedTime) })}`;
       } else {
         // A colour has no footage to time its keyframes by: they are where they play on the timeline.
         const opacityKeyframes = c.opacityKeyframes?.map(k => ({ ...k, time: roundedTime(c.timelineIn + k.time) }));
-        key = `${track.id}|k|${c.color}|${stableStringify({ transform: c.transform, mask: c.mask, opacity: c.opacity, blendMode: c.blendMode, ...(opacityKeyframes && { opacityKeyframes }), ...(trackEffects && { trackEffects }) })}`;
+        key = `${lane(track)}|k|${c.color}|${stableStringify({ transform: c.transform, mask: c.mask, opacity: c.opacity, blendMode: c.blendMode, ...(opacityKeyframes && { opacityKeyframes }), ...(trackEffects && { trackEffects }) })}`;
       }
       keys.set(c, key);
       return key;
@@ -144,7 +146,7 @@ function signature(tracks: ReturnType<typeof indexedLayers>, t: number) {
       const end = clipEnd(c);
       if (!(c.timelineIn <= t + REBASE_EPS && t < end - REBASE_EPS)) continue;
       if (c.kind === "media") {
-        const part = { content: `${track.id}|m|${c.mediaId}|${keyFor(c)}`, source: sourceAt(c, t), fade: fadeLevels(c, t, end) };
+        const part = { content: `${lane(track)}|m|${c.mediaId}|${keyFor(c)}`, source: sourceAt(c, t), fade: fadeLevels(c, t, end) };
         if (visible) video.push({ ...part, transition: transitionAt(candidates, c, t, end) });
         if (audible && c.volume > 0) audio.push(part);
       } else if (c.kind === "caption") {
@@ -185,6 +187,18 @@ function uniqueSorted(values: number[], tolerance: number): number[] {
   return out;
 }
 
+/** The timeline as it plays, a compound clip that stays one told apart by what it holds: a change inside is a change. */
+export function asPlayed(timeline: Timeline): Timeline {
+  const flat = flattened(timeline);
+  if (!flat.compounds?.length) return flat;
+  const { compounds } = flat, held = new Map(compounds.map(compound => [compound.id, sha256(stableStringify(compoundsPlayed(flat, compound.tracks).concat(compound)))]));
+  return { ...flat, tracks: flat.tracks.map(track => ({ ...track, clips: track.clips.map(clip =>
+    isCompoundClip(clip) && held.has(clip.mediaId) ? { ...clip, mediaId: `${clip.mediaId}:${held.get(clip.mediaId)}` } : clip) })) };
+}
+
+/** A track as its clips are told by: one that was inside a compound clip plays what it did before it went in. */
+const lane = (track: Track) => track.id.split("/").at(-1)!;
+
 export interface ChangedSpot {
   /** Where the change is, on the new timeline (zero length for a pure removal). */
   after: TimeRange;
@@ -200,6 +214,8 @@ export interface ChangedSpot {
  */
 export function changedSpots(before: Timeline, after: Timeline, opts: { gap?: number; fps?: number; fixedClock?: boolean } = {}): ChangedSpot[] {
   const { gap = 0.5, fps = 30 } = opts;
+  before = asPlayed(before);
+  after = asPlayed(after);
   const identicalTracks = sameTracks(before, after);
   const sameCanvas = before.background === after.background
     && stableStringify(before.captionStyle ?? {}) === stableStringify(after.captionStyle ?? {})

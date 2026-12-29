@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { isAudibleClip, renderProgramAudio } from "@scarlet/render";
-import { contentHash, snapToFrame, timelineDuration, type Project, type Timeline } from "@scarlet/timeline";
+import { clipMediaIds, contentHash, snapToFrame, timelineDuration, type Project, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { measuredSoundLevels, programLoudness, type SoundLevels } from "../render/loudness.js";
@@ -23,7 +23,7 @@ export function mixReader(ctx: Ctx) {
     const media = new Map(project.media.map(asset => [asset.id, asset]));
     const sources = new Set<string>();
     for (const track of timeline.tracks) if (!track.muted) {
-      for (const clip of track.clips) if (isAudibleClip(clip, media)) sources.add(clip.mediaId);
+      for (const clip of track.clips) if (isAudibleClip(clip, media)) for (const id of clipMediaIds(timeline, clip)) sources.add(id);
     }
     const mediaRoot = ctx.paths.media(project.id);
     const inputs = await cacheInputs(project, mediaRoot, sources);

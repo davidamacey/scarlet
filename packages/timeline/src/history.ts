@@ -3,7 +3,7 @@ import { planCutReview } from "./cutReview.js";
 import { sameJson as equal, stableStringify } from "./ids.js";
 import { followJoinFades, replayJoinFades } from "./joinCrossfade.js";
 import { applyOps, shiftClip, splitFrom, TimelineOp } from "./ops.js";
-import { conflict, HistoryConflict, mergeFields, mergeItems } from "./mergeItems.js";
+import { conflict, HistoryConflict, mergeCompounds, mergeFields, mergeItems } from "./mergeItems.js";
 import { clipOver, clipsById, mergeSave, sameClock, settled, withCopiedSound, withTimesOf } from "./mergeSave.js";
 import { endPieces, followLooks, putBackCut } from "./putBack.js";
 import { assignSpots, replayOps, changedSpots, rangesOverlapWithin, planApply, makeTimeMap } from "./rebase.js";
@@ -240,7 +240,9 @@ export function replayHistoryEdit(base: Timeline, next: Timeline, onto: Timeline
     const ended = endPieces(preserveSplitIds(replayed, onto, base, next), onto, base, next, recorded, fps) ?? conflict("the footage beside this edit");
     return WritableTimeline.parse(withTimesOf(next, ended));
   }
-  const merged = mergeFields(base, next, onto, "timeline", ["tracks", "markers", "version", "parent", "createdAt"]);
+  const merged = {
+    ...mergeFields(base, next, onto, "timeline", ["tracks", "markers", "compounds", "version", "parent", "createdAt"]), ...mergeCompounds(base, next, onto),
+  };
   merged.markers = [...mergeItems(base.markers, next.markers, onto.markers, (a, b, c) => mergeFields(a, b, c, a.id))].sort((a,b) => a.time - b.time);
   merged.tracks = mergeItems(base.tracks, piecesOnto(base, next, onto, change).tracks, onto.tracks, (a, b, c) => ({
     ...mergeFields(a, b, c, a.id, ["clips"]),

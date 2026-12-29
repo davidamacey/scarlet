@@ -3,6 +3,8 @@
  * times, the footage's own timecode, the captions as a SubRip file, and the list of what another editor's app won't
  * show as Scarlet does.
  */
+import { withoutCompounds } from "./compoundExport.js";
+import { compoundTimeline, isCompoundClip, tracksPlayed } from "./compoundClips.js";
 import { plays } from "./audible.js";
 import type { AudioTrackSelection, MediaAsset } from "./mediaSchema.js";
 import type { CaptionClip, Clip, MediaClip, Timeline, Track, Transition } from "./timelineSchema.js";
@@ -179,7 +181,7 @@ export function handoffFileNames(names: string[]): string[] {
 export function usedMedia(project: Project, timeline: Timeline): MediaAsset[] {
   const byId = new Map(project.media.map(m => [m.id, m]));
   const seen = new Map<string, MediaAsset>();
-  for (const track of timeline.tracks) {
+  for (const track of tracksPlayed(timeline)) {
     for (const clip of track.clips) {
       if (clip.kind !== "media" || seen.has(clip.mediaId)) continue;
       const asset = byId.get(clip.mediaId);
@@ -264,6 +266,8 @@ export function handoffAudioTracks(project: Project, timeline: Timeline, sources
   const media = new Map(project.media.map(asset => [asset.id, asset]));
   return timeline.tracks.filter(track => track.clips.some(clip => {
     if (clip.kind !== "media" || !plays(track, clip)) return false;
+    const inside = isCompoundClip(clip) && compoundTimeline(timeline, clip.mediaId);
+    if (inside) return handoffAudioTracks(project, inside, sources).length > 0;
     const asset = media.get(clip.mediaId);
     if (!asset || asset.kind === "image" || asset.hasAudio === false) return false;
     const source = sources?.get(clip.mediaId);
@@ -313,7 +317,8 @@ const NATIVE_HANDOFF_TRANSITIONS = new Set<Transition["type"]>(["dissolve", "dip
  */
 export function handoffLosses(project: Project, timeline: Timeline, sources?: Map<string, HandoffSource>): HandoffLoss[] {
   const media = new Map(project.media.map(m => [m.id, m]));
-  const losses: HandoffLoss[] = [];
+  const whole = withoutCompounds(timeline), losses: HandoffLoss[] = [...whole.losses];
+  timeline = whole.timeline;
   // The Final Cut file, which Resolve opens too, writes a transition only between two clips that touch on its main
   // storyline: the bottom layer of the first video track, as `toFcpxml` lays it out.
   const { rate } = exactRate(project.settings.fps);

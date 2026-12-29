@@ -1,5 +1,6 @@
 /** Clips, tracks, markers and the timeline that holds them. */
 import { z } from "zod/v3";
+import { COMPOUND_PREFIX, compoundIssue, isCompoundId } from "./compoundClips.js";
 import { timelinePlanningIssue } from "./time.js";
 import { Id, RenderColor, Seconds } from "./schemaBase.js";
 import { AudioTrackSelection } from "./mediaSchema.js";
@@ -463,6 +464,15 @@ export const Marker = z.object({
 });
 export type Marker = z.infer<typeof Marker>;
 
+/** A small timeline that compound clips play (`compoundClips.ts`): pictures and sound, with no captions. */
+export const Compound = z.object({
+  id: Id.refine(isCompoundId, `a compound clip's id starts with ${COMPOUND_PREFIX}`),
+  name: z.string(),
+  tracks: z.array(Track),
+  markers: z.array(Marker).default([]),
+});
+export type Compound = z.infer<typeof Compound>;
+
 export const Timeline = z.object({
   /** Content-addressed version id (assigned by the store; "draft" while unsaved). */
   version: Id,
@@ -477,6 +487,8 @@ export const Timeline = z.object({
   background: RenderColor.default("#000000"),
   /** Master audio bus effects applied once to the final mixed soundtrack (e.g. limiter, loudnorm, compressor, eq). */
   audioEffects: z.array(SharedEffect).optional(),
+  /** What the timeline's compound clips play. */
+  compounds: z.array(Compound).optional(),
   createdAt: z.string().datetime().optional(),
 });
 export type Timeline = z.infer<typeof Timeline>;
@@ -493,9 +505,12 @@ export function duplicateClipId(tracks: Track[]): string | undefined {
 
 /** Validate new writes while keeping historical versions readable. */
 export const WritableTimeline = Timeline.superRefine((timeline, ctx) => {
-  const issue = timelinePlanningIssue(timeline);
+  const compounds = timeline.compounds ?? [];
+  const issue = [timeline, ...compounds.map(c => ({ ...timeline, tracks: c.tracks }))].map(timelinePlanningIssue).find(Boolean);
   if (issue) ctx.addIssue({ code: "custom", path: ["tracks"], message: issue });
-  const duplicate = duplicateClipId(timeline.tracks);
+  const compound = compoundIssue(timeline);
+  if (compound) ctx.addIssue({ code: "custom", path: ["compounds"], message: compound });
+  const duplicate = [timeline.tracks, ...compounds.map(c => c.tracks)].map(duplicateClipId).find(id => id !== undefined);
   if (duplicate !== undefined) {
     ctx.addIssue({ code: "custom", path: ["tracks"], message: `duplicate clip id: ${duplicate}` });
   }

@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
 import { audition, auditionEdit, auditionRange, soundPicture, consecutiveFrameRuns, contactSheet, cropPicture, renderConsecutiveFramesFFmpeg, renderTimelineFrame, renderTimelineFrameFFmpeg, renderTimelineFramesFFmpeg, timelineEdgeStrips, fileInDirectoryAsync, hasLoudnessEffects, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, removeTemporary, resolveLoudness, resolveMediaFileAsync, reviewWindow, screenFrameSize, segmentKey, snapRange, watchClip, WatchClipTooLargeError, type WatchClipOptions, type HeardAudio, type PictureActivity, type EdgeSide } from "@scarlet/render";
 import { AcousticWordsRequest, EditAudioRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, PictureInspectionRequest, TimelineEdgesRequest, TimelineTextRequest, SourceAudioRequest, WatchClipRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, SCENE_SHEET_SECONDS, type CutEvent, type EditAudioResult, type WatchClipResult, type InspectionResult, type InspectionWindow, type PictureActivityWindow, type TimelineEdgesResult, type TimelineTextLine, type TimelineTextResult } from "@scarlet/shared";
-import { applyOps, clipEnd, diffTimelines, timelineDuration, TimelineOp, type MediaAsset, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { applyOps, clipEnd, clipMediaIds, diffTimelines, timelineDuration, TimelineOp, type MediaAsset, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { pictureAlone } from "@scarlet/mcp";
 import type { AppEnv } from "../auth.js";
 import { ffmpeg } from "../render/ffmpeg.js";
@@ -638,7 +638,7 @@ export function inspectionRoutes(ctx: Ctx) {
     const reach = Math.max(1, ...timeline.tracks.flatMap(track => track.clips.flatMap(c => c.kind === "media" && c.transitionIn ? [c.transitionIn.duration / 2] : [])));
     const windowOf = (from: Timeline, piece: TimeRange): Timeline => ({ ...from, tracks: from.tracks.map(track =>
       ({ ...track, clips: track.clips.filter(c => c.timelineIn < piece.end + reach && clipEnd(c) > piece.start - reach) })) });
-    const plays = new Set(windowOf(timeline, snapped).tracks.flatMap(track => track.clips.flatMap(c => c.kind === "media" ? [c.mediaId] : [])));
+    const plays = new Set(windowOf(timeline, snapped).tracks.flatMap(track => track.clips.flatMap(c => c.kind === "media" ? clipMediaIds(timeline, c) : [])));
     const videos = inputs.media.filter(m => m.kind === "video" && plays.has(m.id));
     // A recording's preview copy found by its times, as a source clip's is: a recording whose frame rate wanders, as a
     // phone's or a screen recorder's does, has a copy the playback render won't read frame for frame, and a model watching
