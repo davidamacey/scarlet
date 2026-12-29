@@ -7,6 +7,7 @@
  * blends cumulative and recent sliding-window pace with zero-lag decay smoothing.
  */
 import { nestedTimeline } from "./compound.js";
+import { changesUnder, movesUnder } from "@scarlet/timeline";
 import type { MediaAsset, Timeline, TimeRange, TransitionPlan } from "@scarlet/timeline";
 import { hasVisibleCaptions } from "./captionCues.js";
 import { effectKind } from "./effects.js";
@@ -107,6 +108,10 @@ export function segmentComplexity(
       }
 
       if (clip.kind === "adjustment") {
+        if (!changesUnder(clip)) continue;
+        if (clip.blendMode && clip.blendMode !== "normal") hasAlphaOrBlend = true;
+        if (clip.mask) hasPerPixelAlpha = true;
+        if (movesUnder(clip)) hasAnimated = true;
         for (const effect of clip.effects) {
           if (effect.enabled === false) continue;
           if (HEAVY_VIDEO_EFFECTS.has(effect.type)) heavyEffectCount++;

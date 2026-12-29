@@ -288,6 +288,11 @@ function summaryTime(start: number, fps: number, end?: number): string {
     : `${formatTimecode(start, fps)}–${formatTimecode(end, fps)} (${round4(start)}–${round4(end)} s)`;
 }
 
+/** Where a clip's picture is put, and its mask. */
+const describePlacing = ({ transform, mask }: Pick<MediaClip, "transform" | "mask">) =>
+  describeTransform(transform) + (mask ? ` mask ${mask.shape}${mask.shape === "linear" && mask.angle ? ` ${round3(mask.angle)}deg` : ""}` : "");
+const describeKeys = ({ keyframes }: Pick<MediaClip, "keyframes">) => keyframes?.length ? ` moves ${keyframes.length} keys` : "";
+
 function describeClip(clip: Clip, fps = 30, compounds?: Timeline["compounds"]): string {
   const range = summaryTime(clip.timelineIn, fps, clipEnd(clip));
   const label = clip.label ? ` "${clip.label}"` : "";
@@ -301,10 +306,9 @@ function describeClip(clip: Clip, fps = 30, compounds?: Timeline["compounds"]): 
     const voice = clip.effects?.some(e => e.type === "voiceCleanup" && e.enabled !== false) ? " voice cleanup" : "";
     // The picture's framing, other effects and a transition, in a word each, so reading them needn't take format full,
     // whose whole timeline was 59% of every tool result's characters in the editor's runs (2026-11-24).
-    const framed = describeTransform(clip.transform);
-    const masked = clip.mask ? ` mask ${clip.mask.shape}${clip.mask.shape === "linear" && clip.mask.angle ? ` ${round3(clip.mask.angle)}deg` : ""}` : "";
+    const placed = describePlacing(clip);
     const subject = clip.subjectMask ? ` subject mask ${clip.subjectMask.use}${clip.subjectMask.invert ? " inverted" : ""}` : "";
-    const keys = clip.keyframes?.length ? ` moves ${clip.keyframes.length} keys` : "";
+    const keys = describeKeys(clip);
     const view = clip.sphericalCamera
       ? ` spherical camera${clip.sphericalCamera.keyframes?.length ? ` ${clip.sphericalCamera.keyframes.length} keys` : ""}`
       : "";
@@ -312,7 +316,7 @@ function describeClip(clip: Clip, fps = 30, compounds?: Timeline["compounds"]): 
     const effects = others.length ? ` effects ${others.join(",")}` : "";
     const transition = clip.transitionIn ? ` ${clip.transitionIn.type} in ${round3(clip.transitionIn.duration)} s` : "";
     const holds = compounds?.find(c => c.id === clip.mediaId);
-    return `${clip.id}${label} ${range} <- ${clip.mediaId}${holds ? ` compound clip "${holds.name}"` : ""} ${clip.sourceIn.toFixed(2)}–${clip.sourceOut.toFixed(2)}${speed}${vol}${fades}${level}${voice}${framed}${masked}${subject}${keys}${view}${effects}${transition}${off}`;
+    return `${clip.id}${label} ${range} <- ${clip.mediaId}${holds ? ` compound clip "${holds.name}"` : ""} ${clip.sourceIn.toFixed(2)}–${clip.sourceOut.toFixed(2)}${speed}${vol}${fades}${level}${voice}${placed}${subject}${keys}${view}${effects}${transition}${off}`;
   }
   if (clip.kind === "caption") {
     return `${clip.id} ${range} caption "${truncate(clip.text, 60)}"${off}`;
@@ -320,7 +324,8 @@ function describeClip(clip: Clip, fps = 30, compounds?: Timeline["compounds"]): 
   if (clip.kind === "adjustment") {
     const on = clip.effects.filter(e => e.enabled !== false).map(e => e.type).join(",") || "none";
     const strength = clip.opacityKeyframes?.length ? ` opacity keys ${clip.opacityKeyframes.length}` : clip.opacity < 1 ? ` opacity ${round3(clip.opacity)}` : "";
-    return `${clip.id}${label} ${range} adjustment effects ${on}${strength}${off}`;
+    const blend = clip.blendMode && clip.blendMode !== "normal" ? ` blend ${clip.blendMode}` : "";
+    return `${clip.id}${label} ${range} adjustment effects ${on}${strength}${describePlacing(clip)}${describeKeys(clip)}${blend}${off}`;
   }
   return `${clip.id}${label} ${range} color ${clip.color}${off}`;
 }

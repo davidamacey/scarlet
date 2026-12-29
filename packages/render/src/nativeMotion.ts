@@ -109,6 +109,14 @@ function grow(layer: NativeLayer, atX: number, atY: number, growX: number, growY
   }
 }
 
+/** Move a finished layer as a part of the whole canvas, which now lies where `canvas` does. */
+export function carriedAlong(layer: NativeLayer, canvas: LayerFrame, W: number, H: number) {
+  grow(layer, 0, 0, canvas.w / W, canvas.h / H);
+  layer.x += canvas.x;
+  layer.y += canvas.y;
+  if (layer.mask) layer.mask = layer.mask.with(0, layer.mask[0] + canvas.x).with(1, layer.mask[1] + canvas.y) as NativeLayer["mask"];
+}
+
 /** Show a layer only inside a box. */
 const window = (left: number, top: number, right: number, bottom: number): NativeLayer["mask"] =>
   [(left + right) / 2, (top + bottom) / 2, (right - left) / 2, (bottom - top) / 2, 0, 0, .001, 0];

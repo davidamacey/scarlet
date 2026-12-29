@@ -3,12 +3,13 @@
  * it is: the renderer then sees the timeline that was there before the clip was made. One that is moved, faded, graded or
  * retimed stays one clip, as its parts can't have that done to each and look the same; it has to be drawn first.
  */
+import { keysAt, placed } from "./adjustmentClips.js";
 import { SOUND_EFFECTS } from "./audible.js";
 import { compoundsPlayed, compoundTimeline, isCompoundClip } from "./compoundClips.js";
 import { hasEffectKeys, movedKeys } from "./keyedValues.js";
 import { MEET, shiftClip, trimHead, trimTail } from "./ops.js";
 import { clipEnd, meets } from "./time.js";
-import type { Clip, Effect, MediaClip, Timeline, Track, Transform } from "./timelineSchema.js";
+import type { Clip, Effect, MediaClip, Timeline, Track } from "./timelineSchema.js";
 import { isSettled, reading, settle } from "./settled.js";
 import { asHeard } from "./trackMix.js";
 
@@ -17,9 +18,6 @@ export const SOUND_OF = "~sound";
 
 const on = (effects: readonly Effect[] | undefined, sound: boolean) =>
   (effects ?? []).filter(e => e.enabled !== false && SOUND_EFFECTS.has(e.type) === sound);
-
-const PLACED = ["x", "y", "rotation", "cropLeft", "cropRight", "cropTop", "cropBottom", "cornerRadius", "flipX", "flipY", "borderWidth", "shadow"] as const;
-const placed = (t: Transform | undefined) => !!t && (t.scale !== 1 || PLACED.some(key => t[key]));
 
 /** Its parts would not play on the clock it plays on. */
 const retimed = (clip: MediaClip) => clip.speed !== 1 || !!clip.speedKeyframes?.length || !!clip.reverse || !!clip.freezeFrame;
@@ -64,7 +62,7 @@ function quicker(clip: Clip, speed: number): Clip {
   const to = (time: number) => time / speed, timelineIn = to(clip.timelineIn);
   const opacityKeyframes = clip.opacityKeyframes && { opacityKeyframes: movedKeys(clip.opacityKeyframes, to) };
   if (clip.kind === "color") return { ...clip, ...opacityKeyframes, timelineIn, timelineOut: to(clip.timelineOut) };
-  if (clip.kind === "adjustment") return { ...clip, ...opacityKeyframes, timelineIn, timelineOut: to(clip.timelineOut), effects: keyed(clip.effects, to) };
+  if (clip.kind === "adjustment") return { ...clip, ...keysAt(clip, to), timelineIn, timelineOut: to(clip.timelineOut) };
   return {
     ...clip, ...opacityKeyframes, timelineIn, speed: clip.speed * speed, effects: keyed(clip.effects, to),
     audioFadeIn: to(clip.audioFadeIn), audioFadeOut: to(clip.audioFadeOut), videoFadeIn: to(clip.videoFadeIn), videoFadeOut: to(clip.videoFadeOut),

@@ -1,16 +1,28 @@
 import { movedKeys } from "./keyedValues.js";
 import { shiftClip, trimHead, trimTail } from "./ops.js";
 import type { TimeRange } from "./schemaBase.js";
-import type { AdjustmentClip, Clip } from "./timelineSchema.js";
+import type { AdjustmentClip, Clip, Transform } from "./timelineSchema.js";
 
 /** Two edges this near are one (as in `ops.ts`). */
 const MEET = 1e-9;
 
 export const isAdjustment = (clip: Clip): clip is AdjustmentClip => clip.kind === "adjustment";
 
-/** Its opacity and effect keyframes, each at the time `to` gives it. */
+const PLACED = ["x", "y", "rotation", "cropLeft", "cropRight", "cropTop", "cropBottom", "cornerRadius", "flipX", "flipY", "borderWidth", "shadow"] as const;
+/** Whether a transform draws a picture any other way than as it lies. */
+export const placed = (t: Transform | undefined) => !!t && (t.scale !== 1 || PLACED.some(key => t[key]));
+
+/** Whether it places what is under it anew, at least for a while. */
+export const movesUnder = (clip: AdjustmentClip) => placed(clip.transform) || !!clip.keyframes?.some(key => Object.keys(key.transform).length);
+
+/** Whether it changes what is under it. Its mask only says where, and its opacity how much. */
+export const changesUnder = (clip: AdjustmentClip) => clip.opacity > 0 && (clip.effects.some(effect => effect.enabled !== false) ||
+  movesUnder(clip) || (clip.blendMode ?? "normal") !== "normal");
+
+/** Its keyframes, each at the time `to` gives it. */
 export function keysAt(clip: AdjustmentClip, to: (time: number) => number): Pick<AdjustmentClip, "effects"> & Partial<AdjustmentClip> {
   return {
+    ...(clip.keyframes?.length && { keyframes: movedKeys(clip.keyframes, to) }),
     ...(clip.opacityKeyframes?.length && { opacityKeyframes: movedKeys(clip.opacityKeyframes, to) }),
     effects: clip.effects.map(effect => !effect.keyframes ? effect : {
       ...effect,
@@ -44,10 +56,11 @@ export function rejoined(left: AdjustmentClip, right: AdjustmentClip): Adjustmen
   const length = left.timelineOut - left.timelineIn, later = right.timelineIn - left.timelineIn;
   const both = <K extends { time: number }>(a: K[] | undefined, b: K[] | undefined): K[] =>
     [...(a ?? []).filter(key => key.time <= length + MEET), ...(b ?? []).filter(key => key.time > MEET).map(key => ({ ...key, time: key.time + later }))];
-  const opacityKeyframes = both(left.opacityKeyframes, right.opacityKeyframes);
+  const opacityKeyframes = both(left.opacityKeyframes, right.opacityKeyframes), keyframes = both(left.keyframes, right.keyframes);
   return {
     ...left, timelineOut: right.timelineOut,
     ...(opacityKeyframes.length && { opacityKeyframes }),
+    ...(keyframes.length && { keyframes }),
     effects: left.effects.map((effect, i) => {
       const other = right.effects[i]?.type === effect.type ? right.effects[i]!.keyframes : undefined;
       const keyframes = Object.fromEntries(Object.entries(effect.keyframes ?? {}).map(([param, keys]) => [param, both(keys, other?.[param])] as const).filter(([, keys]) => keys.length));

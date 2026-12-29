@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  adjustCut, applyOp, applyOps, AdjustmentClip, changedSpots, createProject, emptyTimeline, findClip, fromOtio, handoffLosses, makeMediaClip, mapStagedCut, planTransitions,
+  adjustCut, applyOp, applyOps, AdjustmentClip, changedSpots, changesUnder, createProject, emptyTimeline, findClip, fromOtio, handoffLosses, makeMediaClip, mapStagedCut, planTransitions,
   putBackCut, putBackPassages, toEdl, toFcpxml, toOtio, toPremiereXml, WritableTimeline,
   type HandoffSource, type Timeline, type TimelineOp,
 } from "./index.js";
@@ -183,4 +183,48 @@ describe("an adjustment clip in another editor's files", () => {
     expect(clips[0]).toMatchObject({ id: "grade", kind: "adjustment", timelineIn: 1, timelineOut: 8 });
   });
   const keyedLook = { opacityKeyframes: [key(0, 0), key(1, 1)] };
+});
+
+describe("an adjustment clip that moves, masks or blends what is under it", () => {
+  const at = (time: number, scale: number, centerX: number) => ({ time, ease: "linear" as const, transform: { scale }, mask: { centerX } });
+  const framed = { effects: [], transform: { scale: 1.5, x: 0.1, rotation: 5, cropTop: 0.1 } as never, mask: { shape: "circle", radius: 0.4 } as never,
+    keyframes: [at(0, 1, 0.2), at(1, 1.5, 0.5), at(8, 2, 0.8)], blendMode: "screen" as const };
+
+  it("keeps all of it, and takes it off again", () => {
+    const tl = graded(framed);
+    expect(WritableTimeline.parse(JSON.parse(JSON.stringify(tl)))).toEqual(tl);
+    expect(laid(tl)[0]).toMatchObject({ transform: { scale: 1.5, x: 0.1, y: 0, rotation: 5, cropTop: 0.1 }, mask: { shape: "circle", radius: 0.4 }, blendMode: "screen" });
+    const off = laid(applyOp(tl, { op: "updateClip", clipId: "grade", patch: { mask: null, keyframes: null, blendMode: null } }))[0]!;
+    expect([off.mask, off.keyframes, off.blendMode]).toEqual([undefined, undefined, undefined]);
+  });
+
+  it.each(["shadow", "borderWidth", "cornerRadius", "flipX"])("refuses what dresses a layer, since it has none: %s", field => {
+    expect(() => applyOp(graded(), { op: "updateClip", clipId: "grade", patch: { transform: { [field]: field === "shadow" || field === "flipX" ? true : 0.2 } } })).toThrow(/nrecognized/);
+  });
+
+  it("changes the picture by what it does, not by where or how much", () => {
+    const does = (over: object) => changesUnder(adjustment(0, 1, { effects: [], ...over }));
+    expect([does({}), does({ mask: framed.mask }), does({ keyframes: [{ time: 0, mask: { centerX: 0.2 } }] }), does({ transform: { scale: 1 } }), does({ blendMode: "normal" }),
+      does({ ...framed, opacity: 0 }), does({ effects: [{ ...saturation, enabled: false }] })]).toEqual(Array(7).fill(false));
+    expect([does({ effects: [saturation] }), does({ transform: { rotation: 3 } }), does({ keyframes: [{ time: 0, transform: { scale: 2 } }] }), does({ blendMode: "add" })]).toEqual(Array(4).fill(true));
+  });
+
+  it("keeps its moves on the pictures they were on through a trim, a split, a cut, a gap and back", () => {
+    const times = (tl: Timeline) => laid(tl).map(c => c.keyframes!.map(k => k.time));
+    const tl = graded(framed);
+    expect(times(applyOp(tl, { op: "splitClip", clipId: "grade", at: 4, newClipId: "later" }))).toEqual([[0, 1, 8], [-3, -2, 5]]);
+    const cut = applyOp(tl, { op: "rippleDelete", start: 3, end: 5 });
+    expect(times(cut)).toEqual([[0, 1, 6]]);
+    expect(times(putBackCut(cut, 3, 2, FPS, { timeline: tl, start: 3 })!)).toEqual([[0, 1, 8]]);
+    expect(times(applyOp(tl, { op: "rippleInsertGap", at: 5, duration: 2 }))).toEqual([[0, 1, 10]]);
+  });
+
+  it("is a change where it is set, and is named in a hand-off", () => {
+    const spots = (tl: Timeline) => changedSpots(graded(), tl, { fps: FPS }).map(s => [s.after.start, s.after.end]);
+    const move = applyOp(graded(), { op: "updateClip", clipId: "grade", patch: { transform: { scale: 2 } } });
+    expect(spots(move)).toEqual([[1, 9]]);
+    expect(spots(applyOp(graded(), { op: "updateClip", clipId: "grade", patch: { blendMode: "add" } }))).toEqual([[1, 9]]);
+    expect(handoffLosses(project(), graded(framed), sources).map(l => l.what).join("\n")).toMatch(/Adjustment clip \(.*transform.*mask.*screen blend.*\)/);
+    expect(laid(fromOtio(toOtio(project(), graded(framed), { sources }), project(), graded(framed)))).toEqual(laid(graded(framed)));
+  });
 });

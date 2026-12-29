@@ -683,6 +683,9 @@ describe("telling what an applied edit did", () => {
     expect(editKinds(whole, [one], { before: base, after: graded() })).toEqual(["overlay"]);
     expect(editKinds(whole, [one], { before: graded(), after: graded(look(0.5)) })).toEqual(["overlay"]);
     expect(editKinds(whole, [one], { before: graded(), after: graded(look(0, 0.5)) })).toEqual(["overlay"]);
+    for (const more of [{ transform: { x: 0, y: 0, scale: 2, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } }, { blendMode: "add" as const }, { mask: { shape: "circle" as const, feather: 0, invert: false } }, { keyframes: [{ time: 0, transform: { scale: 2 }, ease: "linear" as const }] }]) {
+      expect(editKinds(whole, [one], { before: graded(), after: graded({ ...look(0), ...more }) })).toEqual(["overlay"]);
+    }
   });
 });
 

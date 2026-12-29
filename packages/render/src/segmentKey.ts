@@ -269,7 +269,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
       visual.kind === "color" && !track.hidden && endsWithinFrameSlack(p, settings.fps)) || undefined;
     // How far into its moves the section starts. Without any, sections of one look are the same wherever they are in it.
     const fades = visual.kind !== "caption" && visual.opacityKeyframes?.some(key => key.opacity !== visual.opacityKeyframes![0]!.opacity);
-    const inside = fades || (visual.kind === "adjustment" && hasEffectKeys(visual.effects)) ? { local0: fnum(p.local0) } : {};
+    const inside = fades || (visual.kind === "adjustment" && (hasEffectKeys(visual.effects) || visual.keyframes?.length)) ? { local0: fnum(p.local0) } : {};
     return { ...visual, ...inside, placement, motion, ...(endSlack ? { endSlack } : {}), ...(short ? { heldEnd: true } : {}), ...(edgeRoom ? { edgeRoom } : {}) };
   }
   // The transition into a clip is drawn from `motion`, where it shows; elsewhere it changes nothing.

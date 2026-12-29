@@ -23,6 +23,8 @@ it("names the effects and the strength of an adjustment clip", () => {
   const line = (clip: AdjustmentClip) => summarizeTimeline(timeline(clip), 30).split("\n").find(l => l.includes("look"))!;
   expect(line(look())).toMatch(/adjustment effects grade,vignette$/);
   expect(line(look({ opacity: 0.4, enabled: false }))).toMatch(/effects grade,vignette opacity 0.4 \(disabled\)$/);
+  expect(line(look({ effects: [], transform: { scale: 1.5, x: 0.1 }, mask: { shape: "circle" }, blendMode: "screen", keyframes: [{ time: 0, transform: { scale: 1 } }] })))
+    .toMatch(/adjustment effects none framed scale 1\.5 x 0\.1 mask circle moves 1 keys blend screen$/);
 });
 
 it("keeps the look over the picture it is laid on, and counts it as nothing laid over", () => {
@@ -46,6 +48,9 @@ it("takes one from the assistant, and says what it can't carry", () => {
   const add = (more: object) => [{ op: "addClip", trackId: "v2", clip: { id: "look", kind: "adjustment", timelineIn: 0, timelineOut: 10, effects: [], ...more } }];
   expect(validateOps(add({ effects: [{ type: "grade", params: {} }] }))).toMatchObject({ ok: true });
   expect(validateOps(add({ effects: [{ type: "chromaKey", params: {} }] }))).toMatchObject({ ok: false, error: expect.stringMatching(/adjustment clip can't carry chromaKey/) });
-  const given = add({ blendMode: "screen" }), read = validateOps(given);
-  expect(read.ok && unreadOpFields(given, read.ops).join(" ")).toMatch(/blendMode/);
+  const all = add({ blendMode: "screen", transform: { scale: 2 }, mask: { shape: "circle" }, keyframes: [{ time: 0, transform: { scale: 1 } }] }), whole = validateOps(all);
+  expect(whole.ok && unreadOpFields(all, whole.ops)).toEqual([]);
+  expect(validateOps(add({ transform: { scale: 2, shadow: true } }))).toMatchObject({ ok: false, error: expect.stringMatching(/shadow/) });
+  const given = add({ volume: 2 }), read = validateOps(given);
+  expect(read.ok && unreadOpFields(given, read.ops).join(" ")).toMatch(/volume/);
 });

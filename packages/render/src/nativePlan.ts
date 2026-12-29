@@ -1,5 +1,5 @@
 /** One picture plan shared by the Metal and Direct3D renderers. No audio, file encoding or cache policy here. */
-import { hasEffectKeys, mediaSourceWindow, opacityAt, parseColor, seeThrough, pictureOrder, planTransitions, snapToFrame, type BlendMode, type ClipMask, type ColorClip, type Effect, type MediaAsset, type MediaClip, type Project,
+import { changesUnder, hasEffectKeys, mediaSourceWindow, opacityAt, parseColor, seeThrough, pictureOrder, planTransitions, snapToFrame, type AdjustmentClip, type BlendMode, type ClipMask, type ColorClip, type Effect, type MediaAsset, type MediaClip, type Project,
   type TimeRange, type Timeline, type TransformKeyframe, type TransitionMotion } from "@scarlet/timeline";
 import { resolveMediaFileAsync } from "./assetPath.js";
 import { nestedTimeline, played } from "./compound.js";
@@ -7,7 +7,7 @@ import { hasVisibleCaptions } from "./captionCues.js";
 import type { SampleColor } from "./look.js";
 import type { CaptionPictures } from "./nativeCaptions.js";
 import { changesPicture, clipFilters, clipLook, nativeLooks } from "./nativeLooks.js";
-import { carried, glow, inTransition, plainPicture, turn, type LayerFrame, type StoredPicture } from "./nativeMotion.js";
+import { carried, carriedAlong, glow, inTransition, plainPicture, turn, type LayerFrame, type StoredPicture } from "./nativeMotion.js";
 import { blurredParts, flippedBy, hasSdrGrade, isBlur, type BlurredPart } from "./effects.js";
 import { IPHONE_STILL_RGB_FILTER } from "./hdr.js";
 import { even, fnum } from "./exec.js";
@@ -471,6 +471,8 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
   const plan = opts.transitions ? { ...opts.transitions, timeline } : planTransitions(timeline, media, fps);
   const frames = Array.from({ length: count }, (): NativeLayer[] => []);
   const covered = new Uint8Array(count);
+  /** Where each adjustment clip met so far puts the canvas under it, the top one first. */
+  const placed = frames.map((): LayerFrame[] => []);
   const tables: { layers: NativeLayer[]; make: () => Promise<string> }[] = [];
   let hasAvcSource = false;
   /** Adds a clip's layers to a picture, as its transitions leave them. Returns why it can't. */
@@ -479,6 +481,7 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
     if (!layers) return "transition";
     for (const layer of layers.reverse()) {
       if (layer.opacity <= 0) continue;
+      for (const canvas of placed[i]!.toReversed()) carriedAlong(layer, canvas, width, height);
       if (frames[i]!.length >= 64 || (layer.blur?.length ?? 0) > 32) return "layer limit";
       frames[i]!.push(layer);
       dress?.(layer);
@@ -503,6 +506,20 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       if (reason) return reason;
     }
   };
+  /** Has an adjustment clip that does nothing but bring what is under it closer done to the layers still to come. Returns why it can't. */
+  const showCloser = (clip: AdjustmentClip, p: Placement, first: number, last: number) => {
+    if (!changesUnder(clip)) return;
+    const tf = resolveTransform(clip), { base } = tf;
+    const draw = layout(tf, clip, { path: "", width, height, pixFmt: "yuv420p" }, 0, width, height);
+    if (!draw || clip.effects.some(effect => effect.enabled !== false) || seeThrough(clip) || clip.mask || (clip.blendMode && clip.blendMode !== "normal") ||
+        hasAnimatedCrop(tf) || base.cropLeft || base.cropRight || base.cropTop || base.cropBottom) return "adjustment clip";
+    for (let i = first; i < last; i++) {
+      const { layer } = draw(p.local0 - p.pos + i / fps, 1, { x: 0, y: 0 });
+      // Where the picture no longer reaches, what was cut off at the canvas would show. A turn, even one that covers, is not carried along.
+      if (layer.rotation || !covers(layer, width, height)) return "adjustment clip";
+      placed[i]!.push(layer);
+    }
+  };
   // Walk top down, so a genuine opaque cover can spare an entire 4K decode underneath it.
   for (const track of plan.timeline.tracks.toReversed()) {
     if (track.kind !== "video" || track.hidden) continue;
@@ -514,7 +531,9 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       if (opts.outputHdr || !nativeMove(m)) return fallback("transition");
       for (let i = Math.max(0, Math.ceil(Number(fnum(m.start - FRAME_SLACK)) * fps)); i < count && i / fps < Number(fnum(m.end - FRAME_SLACK)); i++) {
         const layer = covered[i] ? undefined : glow(m, i / fps, width, height);
-        if (layer) frames[i]!.push(layer);
+        if (!layer) continue;
+        for (const canvas of placed[i]!.toReversed()) carriedAlong(layer, canvas, width, height);
+        frames[i]!.push(layer);
       }
     }
     for (const clip of pictureOrder(track.clips).toReversed()) {
@@ -535,7 +554,8 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
         continue;
       }
       if (clip.kind === "adjustment") {
-        if (clip.opacity > 0 && clip.effects.some(effect => effect.enabled !== false)) return fallback("adjustment clip");
+        const reason = showCloser(clip, p, first, last);
+        if (reason) return fallback(reason);
         continue;
       }
       if (clip.kind !== "media") continue;

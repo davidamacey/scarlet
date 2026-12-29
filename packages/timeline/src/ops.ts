@@ -838,8 +838,8 @@ export function keysFromStart(clip: MediaClip | ColorClip | AdjustmentClip, move
   const shift = <K extends { time: number }>(keys: K[]) => keys.map(key => ({ ...key, time: key.time - moved }));
   return {
     ...(clip.opacityKeyframes?.length && { opacityKeyframes: shift(clip.opacityKeyframes) }),
+    ...(clip.kind !== "color" && clip.keyframes?.length && { keyframes: shift(clip.keyframes) }),
     ...(clip.kind === "media" && {
-      ...(clip.keyframes?.length && { keyframes: shift(clip.keyframes) }),
       ...(clip.volumeKeyframes?.length && { volumeKeyframes: shift(clip.volumeKeyframes) }),
       ...(clip.speedKeyframes?.length && { speedKeyframes: shift(clip.speedKeyframes) }),
       ...(clip.sphericalCamera?.keyframes?.length && { sphericalCamera: shiftSphericalCamera(clip.sphericalCamera, -moved) }),

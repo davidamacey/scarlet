@@ -110,7 +110,7 @@ function indexedLayers(timeline: Timeline) {
         key = `${track.id}|c|${c.text}|${captionStyle}|${stableStringify({ style: c.style ?? {}, words })}`;
       } else if (c.kind === "adjustment") {
         // Its keyframes count from its start, so a cut before it leaves it as it was.
-        key = `${lane(track)}|a|${stableStringify({ opacity: c.opacity, ...keysAt(c, roundedTime) })}`;
+        key = `${lane(track)}|a|${stableStringify({ opacity: c.opacity, transform: c.transform, mask: c.mask, blendMode: c.blendMode, ...keysAt(c, roundedTime) })}`;
       } else {
         // A colour has no footage to time its keyframes by: they are where they play on the timeline.
         const opacityKeyframes = c.opacityKeyframes?.map(k => ({ ...k, time: roundedTime(c.timelineIn + k.time) }));

@@ -3,6 +3,7 @@
  * times, the footage's own timecode, the captions as a SubRip file, and the list of what another editor's app won't
  * show as Scarlet does.
  */
+import { changesUnder, movesUnder } from "./adjustmentClips.js";
 import { withoutCompounds } from "./compoundExport.js";
 import { compoundTimeline, isCompoundClip, tracksPlayed } from "./compoundClips.js";
 import { plays } from "./audible.js";
@@ -407,8 +408,9 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
     }
     for (const clip of track.clips) {
       if (clip.kind === "adjustment" && clip.enabled !== false && !track.hidden) {
-        const effects = clip.effects.filter(e => e.enabled !== false).map(e => EFFECT_NAMES[e.type] ?? e.type);
-        if (effects.length) losses.push({ at: clip.timelineIn, what: `Adjustment clip${clip.label ? ` “${clip.label}”` : ""} (${effects.join(", ")}): what is under it plays without it` });
+        const does = [...clip.effects.filter(e => e.enabled !== false).map(e => EFFECT_NAMES[e.type] ?? e.type), ...(movesUnder(clip) ? ["transform"] : []),
+          ...(clip.mask ? ["mask"] : []), ...(clip.blendMode && clip.blendMode !== "normal" ? [`${clip.blendMode} blend`] : [])];
+        if (changesUnder(clip)) losses.push({ at: clip.timelineIn, what: `Adjustment clip${clip.label ? ` “${clip.label}”` : ""} (${does.join(", ")}): what is under it plays without it` });
       }
       if (clip.kind !== "color" || clip.enabled === false) continue;
       if (clip.blendMode && clip.blendMode !== "normal") losses.push({ at: clip.timelineIn, what: `${clip.blendMode} blend mode on a color card` });

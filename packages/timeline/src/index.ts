@@ -21,6 +21,7 @@ export { playsInto, slideNeighbours, withHeadAt, withTailAt } from "./trimOps.js
 export { asHeard, trackHeard } from "./trackMix.js";
 export { linkedPartners } from "./links.js";
 export * from "./compoundClips.js";
+export { changesUnder, movesUnder } from "./adjustmentClips.js";
 export { flattened, laidIn, SOUND_OF, withTracks } from "./compoundPlay.js";
 export { setOnCompound, withoutCompounds } from "./compoundExport.js";
 export { asPlayed } from "./changedSpots.js";
