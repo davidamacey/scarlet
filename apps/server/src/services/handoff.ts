@@ -7,10 +7,10 @@ import type { BigIntStats } from "node:fs";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { basename, extname, join, posix, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
-import { cachedMediaHeaders, extractFrame, isLinkedMedia, isStillAsset, LOCAL_MEDIA_INPUT, removeTemporary, renameWithRetry, resolveMediaFileAsync, restoredTransitionFile, toneMapRevision, type FfprobeOutput } from "@scarlet/render";
+import { cachedMediaHeaders, extractFrame, isLinkedMedia, isStillAsset, LOCAL_MEDIA_INPUT, parseRate, removeTemporary, renameWithRetry, resolveMediaFileAsync, restoredTransitionFile, toneMapRevision, type FfprobeOutput } from "@scarlet/render";
 import {
-  captionTracks, exactRate, fitExportName, handoffFileNames, handoffLosses, handoffRateWarnings, handoffReadMe, isDropFrameRate,
-  styledCaptionFile, parseColor, timecodeFrames, timelineDuration, timelineToSrt, timeReferenceStart, toFcpxml, toOtio, toPremiereXml, usedMedia, type HandoffSource, type Project, type Timeline,
+  captionTracks, exactRate, fitExportName, handoffFileNames, handoffLosses, handoffRateWarnings, handoffReadMe, isDropFrameRate, recordingRate,
+  styledCaptionFile, parseColor, timecodeFrames, timelineDuration, timelineToSrt, timeReferenceStart, toEdl, toFcpxml, toOtio, toPremiereXml, usedMedia, type HandoffSource, type MediaAsset, type Project, type Timeline,
 } from "@scarlet/timeline";
 import type { HandoffFile, HandoffResponse } from "@scarlet/shared";
 import { z } from "zod/v3";
@@ -28,7 +28,12 @@ export const HandoffRequest = z.object({
 });
 
 /** What another app needs to know about a file that Scarlet's own record leaves out: its timecode and its sound. */
-async function probeForHandoff(file: string, info: BigIntStats, signal?: AbortSignal, unreadable?: (reason: string) => void) {
+type Probe = {
+  timecode?: string; timeReference?: number; audioStreams?: number; channels?: number; sampleRate?: number;
+  audioStreamChannels?: number[]; baseRate?: number;
+};
+
+async function probeForHandoff(file: string, info: BigIntStats, signal?: AbortSignal, unreadable?: (reason: string) => void): Promise<Probe> {
   signal?.throwIfAborted();
   try {
     let json = cachedMediaHeaders(file, info);
@@ -45,13 +50,53 @@ async function probeForHandoff(file: string, info: BigIntStats, signal?: AbortSi
     // A recorder writes when its sound starts in the WAV's Broadcast header instead.
     const timeReference = timecode || json.format?.format_name !== "wav" ? undefined : Number(json.format.tags?.time_reference);
     return { timecode, timeReference, audioStreams: audio.length, channels: audio[0]?.channels, sampleRate: Number(audio[0]?.sample_rate) || undefined,
-      audioStreamChannels: audio.map(stream => stream.channels || 2) };
+      audioStreamChannels: audio.map(stream => stream.channels || 2), baseRate: parseRate(video?.r_frame_rate) || undefined };
   } catch (error) {
     signal?.throwIfAborted();
     // A file ffprobe can't read still goes in the folder; it starts at zero.
     unreadable?.((error as Error)?.message ?? String(error));
-    return { audioStreams: undefined, channels: undefined, sampleRate: undefined, timecode: undefined, timeReference: undefined };
+    return {};
   }
+}
+
+/** A footage file as the timeline files describe it: the project's record of it, and what `probeForHandoff` read. */
+function handoffSource(project: Project, asset: MediaAsset, fileName: string, url: string, probed: Probe): HandoffSource {
+  const rate = asset.kind === "video" || asset.kind === "graphic" ? recordingRate(asset.fps ?? project.settings.fps, probed.baseRate) : undefined;
+  const tcRate = rate ?? exactRate(project.settings.fps).rate;
+  const frames = probed.timecode ? timecodeFrames(probed.timecode, tcRate) : undefined;
+  return {
+    url, fileName,
+    timecode: frames !== undefined ? { frames, rate: tcRate, dropFrame: /[;,]/.test(probed.timecode!) && isDropFrameRate(tcRate) }
+      : probed.timeReference && probed.sampleRate ? timeReferenceStart(probed.timeReference, probed.sampleRate, tcRate) : undefined,
+    rate, width: asset.width, height: asset.height,
+    hasVideo: asset.kind !== "audio",
+    // A transparent movie is kept as a graphic, and it can have sound of its own.
+    hasAudio: asset.kind === "audio" || (asset.kind === "video" && asset.hasAudio !== false) ||
+      (asset.kind === "graphic" && (asset.hasAudio ?? !!probed.audioStreams)),
+    audioChannels: probed.channels, audioRate: probed.sampleRate, audioStreams: probed.audioStreams, audioStreamChannels: probed.audioStreamChannels,
+    duration: asset.duration ?? 0, still: isStillAsset(asset) || (asset.kind === "graphic" && !asset.duration),
+  };
+}
+
+/** The names the hand-off's copies of the footage take, before anything else in the Media folder. */
+const footageNames = (assets: MediaAsset[]) => assets.map(a => extname(a.name) ? a.name : `${a.name}${extname(a.path)}`);
+
+/**
+ * The footage an EDL on its own names: each file's timecode and rate, with no copy and no link. A file that is missing
+ * is still named, counting from zero.
+ */
+export async function edlSources(ctx: Ctx, project: Project, timeline: Timeline, signal?: AbortSignal): Promise<Map<string, HandoffSource>> {
+  const assets = usedMedia(project, timeline);
+  const names = handoffFileNames(footageNames(assets));
+  const root = ctx.paths.media(project.id);
+  const sources = new Map<string, HandoffSource>();
+  for (const [i, asset] of assets.entries()) {
+    const file = await resolveMediaFileAsync(root, asset, signal, { retryMissing: true });
+    const info = file ? await stat(file, { bigint: true }).catch(() => undefined) : undefined;
+    const probed = file && info ? await probeForHandoff(file, info, signal) : {};
+    sources.set(asset.id, handoffSource(project, asset, names[i]!, "", probed));
+  }
+  return sources;
 }
 
 /** A frame-sized PNG of one colour, for a solid colour clip: every app reads a still, and none shares a solid generator. */
@@ -86,7 +131,7 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
   const holds = timeline.tracks.flatMap(track => track.kind !== "video" || track.hidden ? [] :
     track.clips.flatMap(c => c.kind === "media" && c.enabled && c.freezeFrame ? [c] : []));
   const names = handoffFileNames([
-    ...assets.map(a => extname(a.name) ? a.name : `${a.name}${extname(a.path)}`),
+    ...footageNames(assets),
     ...colors.map(color => `Solid ${color.replace(/^#/, "")}.png`),
     ...packs.map(({ pack }) => extname(pack.fileName) ? pack.fileName : `${pack.name}${extname(pack.path)}`),
     ...holds.map((_, i) => `Freeze ${i + 1}.png`),
@@ -109,21 +154,7 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
       unreadable++;
       ctx.log(`[export] hand-off of ${logId(project.id)}: ffprobe couldn’t read ${logId(asset.id)}, so it starts at zero: ${clip(reason)}`);
     });
-    const rate = asset.kind === "video" || asset.kind === "graphic" ? exactRate(asset.fps ?? project.settings.fps).rate : undefined;
-    const tcRate = rate ?? exactRate(project.settings.fps).rate;
-    const frames = probed.timecode ? timecodeFrames(probed.timecode, tcRate) : undefined;
-    sources.set(asset.id, {
-      url: mediaUrl(names[i]!), fileName: names[i]!,
-      timecode: frames !== undefined ? { frames, rate: tcRate, dropFrame: /[;,]/.test(probed.timecode!) && isDropFrameRate(tcRate) }
-        : probed.timeReference && probed.sampleRate ? timeReferenceStart(probed.timeReference, probed.sampleRate, tcRate) : undefined,
-      rate, width: asset.width, height: asset.height,
-      hasVideo: asset.kind !== "audio",
-      // A transparent movie is kept as a graphic, and it can have sound of its own.
-      hasAudio: asset.kind === "audio" || (asset.kind === "video" && asset.hasAudio !== false) ||
-        (asset.kind === "graphic" && (asset.hasAudio ?? !!probed.audioStreams)),
-      audioChannels: probed.channels, audioRate: probed.sampleRate, audioStreams: probed.audioStreams, audioStreamChannels: probed.audioStreamChannels,
-      duration: asset.duration ?? 0, still: isStillAsset(asset) || (asset.kind === "graphic" && !asset.duration),
-    });
+    sources.set(asset.id, handoffSource(project, asset, names[i]!, mediaUrl(names[i]!), probed));
     files.push({ path: `Media/${names[i]}`, source: file, size });
   }
 
@@ -189,11 +220,12 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
     files.push({ path: `Media/${name}`, source: still, size });
   }
 
-  const fcpxml = fitExportName(base, ".fcpxml"), otio = fitExportName(base, ".otio"), premiere = fitExportName(base, " Premiere.xml");
+  const fcpxml = fitExportName(base, ".fcpxml"), otio = fitExportName(base, ".otio"), premiere = fitExportName(base, " Premiere.xml"), edl = fitExportName(base, ".edl");
   files.unshift(
     { path: fcpxml, text: toFcpxml(project, timeline, sources, { colorStills }) },
     { path: premiere, text: toPremiereXml(project, timeline, sources, colorStills, freezes) },
     { path: otio, text: JSON.stringify(toOtio(project, timeline, { sources }), null, 2) },
+    { path: edl, text: toEdl(project, timeline, sources, colorStills) },
   );
   const captions = captionTracks(timeline);
   const captionFiles = handoffFileNames(captions.map(({ track }) =>
@@ -221,7 +253,7 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
   files.push({ path: "Read me.txt", text: handoffReadMe({
     processedPremiere,
     processedAudio: audio?.files.map(file => file.path),
-    projectName: project.name, timelineFiles: { fcpxml, otio, premiere }, captionFiles, styledFiles,
+    projectName: project.name, timelineFiles: { fcpxml, otio, premiere, edl }, captionFiles, styledFiles,
     losses: handoffLosses(project, timeline, sources), warnings: handoffRateWarnings(project, timeline, sources),
   }) });
   const mediaBytes = files.reduce((sum, file) => sum + ("size" in file ? file.size : 0), 0);

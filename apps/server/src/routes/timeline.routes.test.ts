@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { ATTEMPT_HEADER, TASK_HEADER, type WsEvent } from "@scarlet/shared";
-import { applyOps, createProject, makeMediaClip, makeTrack, timelineFromKeepRanges, type Change, type Project, type Timeline } from "@scarlet/timeline";
+import { applyOps, createProject, makeMediaClip, makeTrack, timelineFromKeepRanges, toOtio, type Change, type Project, type Timeline } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { MAX_SPAWNED_VERSIONS } from "../services/branches.js";
@@ -452,6 +452,42 @@ it("exports the timeline as OTIO named after the project and version, and logs t
   expect(await api("GET", "/projects/prj_missing/versions/head/export.otio")).toMatchObject({ status: 404 });
 });
 
+it("exports an EDL of the version's cuts, naming footage whose file is gone and counting it from zero", async () => {
+  const { cut } = twoVersions();
+  const res = await api("GET", path(`/versions/${cut.version}/export.edl`));
+  expect(res.status).toBe(200);
+  expect(res.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+  expect(res.headers.get("content-disposition")).toBe(`attachment; filename="Weekly_interview-${cut.version}.edl"`);
+  expect(res.text.split("\n").slice(0, 4)).toEqual([
+    "TITLE: Weekly interview - Main", "FCM: NON-DROP FRAME",
+    "001  AX       B     C        00:00:00:00 00:00:10:00 00:00:00:00 00:00:10:00", "* FROM CLIP NAME: interview.mov",
+  ]);
+  expect(res.text).toContain("002  AX       B     C        00:00:12:00 00:01:00:00 00:00:10:00 00:00:58:00");
+  expect(activity("export.completed")[0]).toMatchObject({ data: { format: "edl", version: cut.version, duration: 58 } });
+  expect(await api("GET", path("/versions/v_missing/export.edl"))).toMatchObject({ status: 404 });
+  expect(await api("GET", path("/versions/head/export.edl"), undefined, { [TASK_HEADER]: "tsk_none" })).toMatchObject({ status: 400, code: "invalid_task" });
+});
+
+it("brings an OTIO edited elsewhere back as the editor's own change from the version it was exported from", async () => {
+  const { first, cut } = twoVersions();
+  // Trim the first shot of the older version to its first five seconds, as another editor would.
+  const otio = toOtio(workspace.ctx.repos.projects.get(project.id)!, workspace.ctx.repos.versions.get(project.id, first.version)!.timeline) as
+    { tracks: { children: Array<{ children: Array<{ source_range: { duration: { value: number } } }> }> } };
+  for (const track of otio.tracks.children) if (track.children.length) track.children[0]!.source_range.duration.value = 150;
+
+  const imported = await api("POST", path("/import/otio"), { otio });
+  expect(imported.status).toBe(201);
+  expect(imported.json.change).toMatchObject({ fromVersion: first.version, description: "Timeline imported from OTIO", author: { type: "human" } });
+  expect(imported.json.timeline.tracks[0].clips).toMatchObject([{ mediaId: "camera", sourceIn: 0, sourceOut: 5 }]);
+  expect(activity("import.otio")[0]).toMatchObject({ data: { changeId: imported.json.change.id, fromVersion: first.version } });
+  expect(head()).toBe(cut.version);
+
+  expect(await api("POST", path("/import/otio"), { otio: { OTIO_SCHEMA: "Clip.2" } })).toMatchObject({ status: 400, code: "otio_import" });
+  expect(await api("POST", path("/import/otio"), {})).toMatchObject({ status: 400, code: "otio_import" });
+  expect(await api("POST", "/projects/prj_missing/import/otio", { otio })).toMatchObject({ status: 404 });
+  expect(await api("POST", path("/import/otio"), { otio }, { [TASK_HEADER]: "tsk_none" })).toMatchObject({ status: 403 });
+});
+
 it("lets only a run at work in this project export, and logs a caption export's range and track", async () => {
   twoVersions();
   expect(await api("GET", path("/versions/head/export.otio"), undefined, { [TASK_HEADER]: "tsk_none" })).toMatchObject({ status: 400, code: "invalid_task" });
@@ -494,7 +530,7 @@ it("lists the handoff folder for the version and logs the export", async () => {
   const folder = join(directory, "Exports", "Weekly interview");
   const res = await api("POST", path("/versions/head/handoff"), { folder });
   expect(res.status).toBe(200);
-  expect(res.json.files.map((f: { path: string }) => f.path)).toEqual(expect.arrayContaining(["Weekly interview.otio", "Read me.txt", "Media/interview.mov"]));
+  expect(res.json.files.map((f: { path: string }) => f.path)).toEqual(expect.arrayContaining(["Weekly interview.otio", "Weekly interview.edl", "Read me.txt", "Media/interview.mov"]));
   expect(activity("export.completed")[0]).toMatchObject({ data: { format: "folder", version: head(), duration: 58 } });
 });
 

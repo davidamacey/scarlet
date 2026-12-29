@@ -446,3 +446,27 @@ it("hands off sample-aligned, processed tracks and a mastered mix only on reques
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("describes a variable-rate recording to the other app at the rate it was recorded against", async () => {
+  const root = await mkdtemp(join(tmpdir(), "scarlet-handoff-vfr-"));
+  try {
+    // Every frame for the first second of 30 fps, then one in three: 30 by the stream, about 15 on average.
+    await runCapture("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30:d=5",
+      "-vf", "select='lt(n,30)+not(mod(n,3))'", "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "ultrafast", join(root, "phone.mp4")]);
+    const probe = await probeMedia(join(root, "phone.mp4"));
+    expect(probe.fps).toBeLessThan(20);
+    const ctx = { paths: { media: () => root, tmp: root }, log() {} } as unknown as Ctx;
+    const project = createProject("Handoff", { width: 1920, height: 1080, fps: 30 });
+    project.media = [{ id: "phone", kind: "video", name: "phone.mp4", path: "phone.mp4", ...probeToAssetFields(probe) }];
+    const timeline = emptyTimeline(project.id);
+    timeline.tracks[0]!.clips = [makeMediaClip("phone", 1, 3, 0)];
+    const { files } = await buildHandoff(ctx, project, timeline, join(root, "Transfer"));
+    const text = (path: string) => (files.find(file => file.path === path) as { text: string }).text;
+    expect(text("Transfer.fcpxml")).toContain('<format id="r1" name="FFVideoFormat1080p30" frameDuration="1/30s" width="1920" height="1080"/>');
+    expect(text("Transfer.fcpxml")).not.toContain("1001/24000s");
+    expect(text("Transfer Premiere.xml")).toMatch(/<file id="file-1">.*?<rate><timebase>30<\/timebase><ntsc>FALSE<\/ntsc><\/rate>/);
+    expect(text("Read me.txt")).toContain("variable frame rate");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60_000);

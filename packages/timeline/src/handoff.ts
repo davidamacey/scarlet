@@ -9,6 +9,7 @@ import type { CaptionClip, Clip, MediaClip, Timeline, Track, Transition } from "
 import type { Project } from "./projectSchema.js";
 import { frames, q, seconds, wholeFrame, type Q } from "./rational.js";
 import { captionExportHasCues } from "./captions.js";
+import { sourceOffsetAt, speedAt, speedRampSlices } from "./speedRamp.js";
 import { trackLayers } from "./otio.js";
 import { clipEnd, clock } from "./time.js";
 import { transitionKindLabel } from "./transitions.js";
@@ -32,6 +33,17 @@ export function exactRate(fps: number): { rate: ExactRate; standard: boolean } {
   return { rate: best, standard: Math.abs(best.num / best.den - fps) < 0.01 };
 }
 
+/**
+ * The rate to describe a recording at. A phone or screen recording of variable frame rate averages a rate no camera
+ * runs at; `base`, the stream's own rate (ffprobe's `r_frame_rate`), is the one it was recorded against.
+ */
+export function recordingRate(average: number, base?: number): ExactRate {
+  const measured = exactRate(average);
+  if (measured.standard || !base) return measured.rate;
+  const own = exactRate(base);
+  return own.standard ? own.rate : measured.rate;
+}
+
 /** Drop-frame timecode is counted at 29.97 and 59.94 (and their doubles). */
 export function isDropFrameRate(rate: ExactRate): boolean {
   return rate.den === 1001 && rate.num % 30000 === 0;
@@ -52,6 +64,21 @@ export function timecodeFrames(timecode: string, rate: ExactRate): number | unde
     frames -= dropped * (totalMinutes - Math.floor(totalMinutes / 10));
   }
   return frames;
+}
+
+/** The timecode naming frame `count`, the other way from `timecodeFrames`. Drop-frame is written with a `;`. */
+export function framesTimecode(count: number, rate: ExactRate, dropFrame: boolean): string {
+  const nominal = Math.round(rate.num / rate.den);
+  const drop = dropFrame && isDropFrameRate(rate);
+  let frame = Math.max(0, count);
+  if (drop) {
+    const dropped = Math.round(nominal / 15), minute = nominal * 60 - dropped, tenMinutes = nominal * 600 - dropped * 9;
+    const rest = frame % tenMinutes;
+    frame += dropped * 9 * Math.floor(frame / tenMinutes) + (rest >= dropped ? dropped * Math.floor((rest - dropped) / minute) : 0);
+  }
+  const two = (value: number) => String(value).padStart(2, "0");
+  const total = Math.floor(frame / nominal);
+  return `${two(Math.floor(total / 3600) % 24)}:${two(Math.floor(total / 60) % 60)}:${two(total % 60)}${drop ? ";" : ":"}${two(frame % nominal)}`;
 }
 
 /**
@@ -159,6 +186,46 @@ export function usedMedia(project: Project, timeline: Timeline): MediaAsset[] {
     }
   }
   return [...seen.values()];
+}
+
+/** A clip that plays backward or changes speed as it goes, which takes more than one speed to write. */
+export function isRetimed(clip: MediaClip): boolean {
+  return !clip.freezeFrame && (!!clip.reverse || !!clip.speedKeyframes?.length);
+}
+
+/** How long a piece of a ramp is written as a straight line. Over this, a ramp strays well under a frame from one. */
+const RAMP_STEP_SECONDS = 0.2;
+
+/**
+ * A retimed clip as the files map it: the whole recording on the clip's own clock, running at the clip's first speed
+ * before it and at its last speed after it, so the other app has its handles. `at` counts frames on that clock and
+ * `source` seconds of the footage; straight lines join the points. The clip starts on frame `start` and lasts `length`.
+ * `origin` is where the file's own clock starts, such as its timecode.
+ */
+export function retimeMap(clip: MediaClip, length: number, footageSeconds: number, rate: ExactRate, origin = 0):
+{ start: number; points: Array<{ at: number; source: number }> } {
+  const fps = rate.num / rate.den, duration = Math.max(footageSeconds, clip.sourceOut);
+  /** Where the clip reads in the footage `frame` frames in. */
+  const read = (frame: number) => {
+    const offset = sourceOffsetAt(clip, frame / fps);
+    return Math.max(0, clip.reverse ? clip.sourceOut - offset : clip.sourceIn + offset);
+  };
+  const first = read(0), last = read(length);
+  // From the recording's first frame, or for a reversed clip its last, to where the clip starts reading.
+  const lead = (clip.reverse ? duration - first : origin + first) / speedAt(clip, 0);
+  const tail = Math.max(0, clip.reverse ? last : duration - last) / speedAt(clip, length / fps);
+  const start = Math.max(0, wholeFrame(lead * fps));
+  const steps = new Set([0, length]);
+  if (clip.speedKeyframes?.length) {
+    for (const slice of speedRampSlices(clip, 0, length / fps, RAMP_STEP_SECONDS)) {
+      steps.add(Math.min(length, Math.max(0, wholeFrame(slice.outStart * fps))));
+    }
+  }
+  const points = [...steps].sort((a, b) => a - b).map(frame => ({ at: start + frame, source: origin + read(frame) }));
+  if (start > 0) points.unshift({ at: 0, source: clip.reverse ? origin + duration : 0 });
+  const after = wholeFrame(tail * fps);
+  if (after > 0) points.push({ at: start + length + after, source: clip.reverse ? origin : origin + duration });
+  return { start, points };
 }
 
 /**
@@ -309,12 +376,13 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
     if (clip.transform?.borderWidth) losses.push({ at: clip.timelineIn, what: `Layer border on “${name}”` });
     if (clip.transform?.shadow) losses.push({ at: clip.timelineIn, what: `Drop shadow on “${name}”` });
     if (clip.blendMode && clip.blendMode !== "normal") losses.push({ at: clip.timelineIn, what: `${clip.blendMode} blend mode on “${name}”` });
-    if (clip.reverse) losses.push({ at: clip.timelineIn, what: `Reverse playback on “${name}”` });
     if (clip.freezeFrame) {
       const stops = frameOf(clipEnd(inFile)) < frameOf(clipEnd(clip)) ? "; in the others it stops where its footage ends, and leaves a gap" : "";
       losses.push({ at: clip.timelineIn, what: `Freeze frame on “${name}” (included as a still in Premiere XML${stops})` });
     }
-    if (clip.speedKeyframes?.length) losses.push({ at: clip.timelineIn, what: `Speed ramp on “${name}”` });
+    if (clip.speedKeyframes?.length && !clip.freezeFrame) {
+      losses.push({ at: clip.timelineIn, what: `Speed ramp on “${name}” in the OTIO file (it plays at one average speed there)` });
+    }
     if (clip.keyframes?.some(k => k.ease !== "linear")) {
       losses.push({ at: clip.timelineIn, what: `The easing of the move on “${name}” (it moves at an even pace)` });
     }
@@ -378,7 +446,7 @@ export function handoffRateWarnings(project: Project, timeline: Timeline, source
 
 export interface ReadMeInput {
   projectName: string;
-  timelineFiles: { fcpxml: string; otio: string; premiere: string };
+  timelineFiles: { fcpxml: string; otio: string; premiere: string; edl?: string };
   captionFiles: string[];
   styledFiles?: string[];
   /** The final mix first and then the audible tracks. Empty when requested for a silent edit. */
@@ -409,6 +477,12 @@ export function handoffReadMe(input: ReadMeInput): string {
     `  Premiere Pro 26.5 or later can also import ${input.timelineFiles.otio}. That version keeps tracks and speed changes but drops clip links, zooms and volume.`,
     ...(input.captionFiles.length ? ["  Captions: File > Import… the .srt file, then drag it onto the timeline."] : []),
     "",
+    ...(input.timelineFiles.edl ? [
+      "Avid and other tools that take an EDL",
+      `  Import ${input.timelineFiles.edl} (CMX 3600). It holds the main picture track, up to two channels of sound, cuts,`,
+      "  dissolves and even speed changes.",
+      "",
+    ] : []),
     "The footage is in the Media folder. If you move this folder and an app can't find a clip, relink it to the Media folder: the files keep their names.",
   ];
   if (input.captionFiles.length) lines.push("", `Captions: ${input.captionFiles.join(", ")}`);

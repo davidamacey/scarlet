@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyOps, createProject, emptyTimeline, exactRate, handoffFileNames, handoffLosses, handoffReadMe, makeMediaClip,
-  makeTrack, timecodeFrames, timeReferenceStart, toFcpxml, toOtio, toPremiereXml, timelineFromKeepRanges, trackLayers, type HandoffSource,
+  makeTrack, recordingRate, sourceOffsetAt, timecodeFrames, timeReferenceStart, toFcpxml, toOtio, toPremiereXml, timelineFromKeepRanges, trackLayers, type HandoffSource,
   type MediaClip, type Timeline,
 } from "./index.js";
 
@@ -27,6 +27,24 @@ describe("rates and timecode", () => {
     expect(exactRate(29.97)).toEqual({ rate: { num: 30000, den: 1001 }, standard: true });
     expect(exactRate(25)).toEqual({ rate: { num: 25, den: 1 }, standard: true });
     expect(exactRate(29.83).standard).toBe(false);
+  });
+
+  it("describes a variable-rate recording at its stream's own rate, not the one nearest its average", () => {
+    // A phone recording made at 30 fps that dropped frames averages 20.149.
+    expect(recordingRate(20.149, 30)).toEqual({ num: 30, den: 1 });
+    // A steady recording keeps its average, whatever tick rate the container names.
+    expect(recordingRate(30000 / 1001, 90000)).toEqual({ num: 30000, den: 1001 });
+    expect(recordingRate(25, 50)).toEqual({ num: 25, den: 1 });
+    // Neither is a rate an editing app makes: the nearest to the average, as before.
+    expect(recordingRate(29.83, 1000)).toEqual({ num: 30000, den: 1001 });
+    expect(recordingRate(20.149)).toEqual({ num: 24000, den: 1001 });
+
+    const project = project30();
+    project.media[0]!.fps = 20.149;
+    const otio = toOtio(project, timelineFromKeepRanges(project.id, "cam", [{ start: 1, end: 3 }]),
+      { sources: new Map([["cam", source({ rate: { num: 30, den: 1 } })]]) }) as {
+      tracks: { children: Array<{ children: Array<{ media_references: { DEFAULT_MEDIA: { available_range: { duration: { rate: number } } } } }> }> } };
+    expect(otio.tracks.children[0]!.children[0]!.media_references.DEFAULT_MEDIA.available_range.duration.rate).toBe(30);
   });
 
   it("counts timecode in frames, dropping frame numbers for drop-frame", () => {
@@ -562,8 +580,9 @@ describe("a hold near the end of its recording", () => {
     const longer = { ...project, media: [{ ...project.media[0]!, duration: 20.01 }] };
     expect(placed(only(makeMediaClip("cam", 0, 20.01, 0.01)), longer, new Map([["cam", source({ rate: { num: 30, den: 1 }, duration: 20.01 })]])))
       .toMatchObject({ finalCut: [[0, 0, 601]], otio: [[0, 0, 601]] });
+    // Final Cut counts it on the ramp's own clock, where 15 s of footage at half speed is 30 s: frame 900.
     expect(placed(only(makeMediaClip("cam", 15, 20, 0, { speedKeyframes: [{ time: 0, speed: 0.5, ease: "linear" }] }))))
-      .toMatchObject({ finalCut: [[0, 450, 300]], otio: [[0, 450, 300]] });
+      .toMatchObject({ finalCut: [[0, 900, 300]], otio: [[0, 450, 300]] });
     const unknown = { ...project, media: [{ ...project.media[0]!, duration: undefined }] };
     expect(placed(last, unknown, new Map([["cam", source({ rate: { num: 30, den: 1 }, duration: 0 })]])))
       .toMatchObject({ finalCut: [[0, 331, 270]], otio: [[0, 331, 270]] });
@@ -749,5 +768,101 @@ describe("overlapping clips on one track", () => {
     const otio = toOtio(project, tl, { mediaRoot: "/Users/editor/Library/projects/p1/media" });
     const clip = otio.tracks.children[0]!.children[0] as { media_references?: { DEFAULT_MEDIA?: { target_url?: string } } };
     expect(clip.media_references?.DEFAULT_MEDIA?.target_url).toBe("file:///Volumes/Drive/Shoot/interview.mov");
+  });
+});
+
+describe("reverse and speed ramps", () => {
+  const project = createProject("Interview", { fps: 30 });
+  project.media.push({ id: "cam", kind: "video", name: "cam.mov", path: "cam.mov", duration: 600, fps: 30, hasAudio: true });
+  const footage = (over: Partial<HandoffSource> = {}) => new Map([["cam", source({ rate: { num: 30, den: 1 }, ...over })]]);
+  const timecode = { frames: 108_000, rate: { num: 30, den: 1 }, dropFrame: false };
+  const one = (clip: MediaClip): Timeline => ({ ...emptyTimeline(project.id), tracks: [{ ...makeTrack("video", "V1"), clips: [clip] }] });
+  const reversed = makeMediaClip("cam", 10, 14, 0, { reverse: true });
+  // From 1x to 3x over the first two seconds, then 3x: 4 s for the ramp and 2 s more of footage.
+  const ramp = makeMediaClip("cam", 10, 16, 0, { speedKeyframes: [{ time: 0, speed: 1, ease: "linear" }, { time: 2, speed: 3, ease: "linear" }] });
+  const rampSeconds = 2 + 2 / 3;
+
+  /** The first clip of a Final Cut file: its start on its own clock, its length, and its time map as [clock, footage]. */
+  const finalCut = (xml: string) => {
+    const [, start = "0s", duration] = /<asset-clip [^>]*?name="[^"]*"(?: start="([^"]+)")? duration="([^"]+)"/.exec(xml)!;
+    const points = [...xml.matchAll(/<timept time="([^"]+)" value="([^"]+)" interp="linear"\/>/g)].map(m => [time(m[1]!), time(m[2]!)] as const);
+    /** Where the map puts a moment of the clip, straight from point to point as Final Cut reads it. */
+    const at = (clock: number) => {
+      const i = Math.max(1, points.findIndex(([t]) => t >= clock - 1e-9));
+      const [[t0, v0], [t1, v1]] = [points[i - 1]!, points[i]!];
+      return v0 + (v1 - v0) * (clock - t0) / (t1 - t0);
+    };
+    return { start: time(start), duration: time(duration!), points, at };
+  };
+
+  it("maps a reversed clip backward through its footage in Final Cut, from its timecode", () => {
+    for (const [sources, origin] of [[footage(), 0], [footage({ timecode }), 3600]] as const) {
+      const clip = finalCut(toFcpxml(project, one(reversed), sources));
+      expect(clip.duration).toBeCloseTo(4, 9);
+      expect(clip.at(clip.start)).toBeCloseTo(origin + 14, 5);
+      expect(clip.at(clip.start + 1)).toBeCloseTo(origin + 13, 5);
+      expect(clip.at(clip.start + 4)).toBeCloseTo(origin + 10, 5);
+      // The whole recording, reversed, so the other app has its handles.
+      expect(clip.points[0]).toEqual([0, origin + 600]);
+      expect(clip.points.at(-1)![1]).toBeCloseTo(origin, 5);
+    }
+  });
+
+  it("follows a speed ramp in Final Cut to within half a frame of where Scarlet plays it", () => {
+    const clip = finalCut(toFcpxml(project, one(ramp), footage()));
+    expect(clip.duration).toBeCloseTo(rampSeconds, 1);
+    for (let frame = 0; frame <= Math.round(rampSeconds * 30); frame++) {
+      expect(Math.abs(clip.at(clip.start + frame / 30) - (10 + sourceOffsetAt(ramp, frame / 30))) * 30, `frame ${frame}`).toBeLessThan(0.5);
+    }
+  });
+
+  /** The picture's clip item in a Premiere file, and its Time Remap filter. */
+  const premiere = (xml: string) => {
+    const item = /<clipitem id="clipitem-1"[^>]*>([\s\S]*?)<\/clipitem>/.exec(xml)![1]!;
+    const number = (tag: string) => Number(new RegExp(`<${tag}>(-?[\\d.]+)</${tag}>`).exec(item)![1]);
+    const parameter = (id: string) => new RegExp(`<parameterid>${id}</parameterid><name>${id}</name><value>([^<]+)</value>`).exec(item)?.[1];
+    const keys = [...item.matchAll(/<keyframe><when>(\d+)<\/when><value>([\d.]+)<\/value>(?:<speed\w+>TRUE<\/speed\w+>)*<\/keyframe>/g)]
+      .map(m => [Number(m[1]), Number(m[2])] as const);
+    return { item, in: number("in"), out: number("out"), duration: number("duration"), start: number("start"), end: number("end"),
+      speed: parameter("speed"), reverse: parameter("reverse"), variable: parameter("variablespeed"), keys };
+  };
+
+  it("plays a reversed clip at -100% in Premiere, counting its in and out from the recording's end", () => {
+    const item = premiere(toPremiereXml(project, one(reversed), footage()));
+    expect(item).toMatchObject({ start: 0, end: 120, in: 586 * 30, out: 590 * 30, duration: 18_000, speed: "-100", reverse: "TRUE", variable: "0", keys: [] });
+  });
+
+  it("gives Premiere the source frame at each step of a speed ramp", () => {
+    const item = premiere(toPremiereXml(project, one(ramp), footage()));
+    expect(item).toMatchObject({ start: 0, end: 80, in: 300, out: 380, reverse: "FALSE", variable: "1" });
+    // The average: 6 s of footage in 80 frames.
+    expect(Number(item.speed)).toBeCloseTo(225, 1);
+    const value = new Map(item.keys);
+    expect(value.get(0)).toBe(0);
+    expect(value.get(item.in)).toBe(300);
+    expect(value.get(item.out)).toBeCloseTo(480, 0);
+    expect(value.get(item.duration)).toBe(18_000);
+    expect(item.keys.length).toBeGreaterThan(8);
+    for (const [when, frame] of item.keys.filter(([at]) => at >= item.in && at <= item.out)) {
+      expect(Math.abs(frame - (300 + sourceOffsetAt(ramp, (when - item.in) / 30) * 30))).toBeLessThan(0.01);
+    }
+    expect(item.item).toContain("<speedkfin>TRUE</speedkfin>");
+    expect(item.item).toContain("<speedkfout>TRUE</speedkfout>");
+  });
+
+  it("warps time backward in OTIO for a reversed clip, and at its average speed for a ramp", () => {
+    type Clip = { source_range: Record<"start_time" | "duration", { value: number }>; effects: Array<{ OTIO_SCHEMA: string; time_scalar: number }> };
+    const written = (clip: MediaClip) => (toOtio(project, one(clip), { sources: footage() }) as { tracks: { children: Array<{ children: Clip[] }> } })
+      .tracks.children[0]!.children[0]!;
+    expect(written(reversed).source_range).toMatchObject({ start_time: { value: 300 }, duration: { value: 120 } });
+    expect(written(reversed).effects).toMatchObject([{ OTIO_SCHEMA: "LinearTimeWarp.1", time_scalar: -1 }]);
+    expect(written(ramp).source_range).toMatchObject({ start_time: { value: 300 }, duration: { value: 80 } });
+    expect(written(ramp).effects[0]!.time_scalar).toBeCloseTo(2.25, 9);
+  });
+
+  it("says only OTIO loses a ramp, and no longer says a reversed clip is lost", () => {
+    expect(handoffLosses(project, one(reversed), footage())).toEqual([]);
+    expect(handoffLosses(project, one(ramp), footage()).map(l => l.what))
+      .toEqual(["Speed ramp on “cam.mov” in the OTIO file (it plays at one average speed there)"]);
   });
 });

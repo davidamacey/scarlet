@@ -2,21 +2,21 @@ import { z } from "zod/v3";
 import { startDecisionCheck } from "../services/learnings.js";
 import { adjustAppliedCut, adjustAppliedEdit, checkoutVersion, recordHistoryEdit, rejectEdits } from "../services/cutHistory.js";
 import { Hono } from "hono";
-import { CaptionExportError, hasInitialTimeline, captionExportHttpStatus, captionExportRange, clipById, describeDiff, diffTimelines, handoffFileNames, ProjectSettings, timelineDuration, toCaptions, toOtio, usedMedia } from "@scarlet/timeline";
+import { CaptionExportError, hasInitialTimeline, captionExportHttpStatus, captionExportRange, clipById, describeDiff, diffTimelines, fromOtio, handoffFileNames, OtioImportError, otioSourceVersion, ProjectSettings, timelineDuration, toCaptions, toEdl, toOtio, usedMedia } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import { PEER_HEADER, peerFileName } from "../devices/origin.js";
 import type { Ctx } from "../context.js";
 import { requestAttempt, requireDecisionAttempt, requireProjectEditAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { now } from "../db.js";
-import { badRequest, conflict, HttpError, notFound } from "../errors.js";
+import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
 import { refuseHeadlessPath } from "../headless.js";
 import { branchForAttempt, createVersionBranch, ensureBranchHead, listBranches, moveBranchHistory, publishBranches, resolveBranchHeader, resolveBranchSettings, saveBranchSettings } from "../services/branches.js";
-import { ensureProjectHead, resolveTimeline } from "../services/timeline.js";
-import { jsonBody, optionalNumberParam, requireProject, requireProjectHeader } from "./util.js";
+import { ensureHead, ensureProjectHead, resolveTimeline } from "../services/timeline.js";
+import { jsonBody, optionalNumberParam, requireProject, requireProjectHeader, TIMELINE_JSON_BYTES } from "./util.js";
 import { actorFor, logActivity } from "../services/activity.js";
-import { applyChoicesWhenDone } from "../services/changes.js";
+import { applyChoicesWhenDone, proposeChange } from "../services/changes.js";
 import { PROJECT_EDIT_KINDS } from "../services/tasks.js";
-import { buildHandoff, HandoffRequest } from "../services/handoff.js";
+import { buildHandoff, edlSources, HandoffRequest } from "../services/handoff.js";
 import { keepGraphicsReady, warmProjectGraphics } from "../services/graphicArchive.js";
 import { recordExportFinished } from "../telemetry/events.js";
 
@@ -358,6 +358,62 @@ export function timelineRoutes(ctx: Ctx) {
         "Content-Disposition": `attachment; filename="${safeName}-${timeline.version}.otio"`,
       },
     });
+  });
+
+  r.get("/projects/:id/versions/:v/export.edl", async (c) => {
+    requireProjectEditAttempt(ctx, requestAttempt(c.req.raw), c.req.param("id"));
+    const project = requireProject(ctx, c.req.param("id"));
+    const timeline = resolveTimeline(ctx, project, c.req.param("v"));
+    const sources = await edlSources(ctx, project, timeline, AbortSignal.any([c.req.raw.signal, ctx.shutdown]));
+    logActivity(ctx, {
+      projectId: project.id,
+      actor: actorFor(c.var.user),
+      type: "export.completed",
+      summary: `${c.var.user.name} exported an edit decision list (.edl)`,
+      data: { format: "edl", version: timeline.version, duration: timelineDuration(timeline) },
+    });
+    const safeName = project.name.replace(/[^a-zA-Z0-9-_]+/g, "_");
+    return new Response(toEdl(project, timeline, sources), {
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${safeName}-${timeline.version}.edl"`,
+      },
+    });
+  });
+
+  /**
+   * A timeline edited by hand in another editor comes back as a change by the person who imported it: reviewed with
+   * before and after like any other change, against the version the file says it was exported from.
+   */
+  r.post("/projects/:id/import/otio", async (c) => {
+    if (requestAttempt(c.req.raw)) throw forbidden("Only the editor can import a timeline.");
+    const body = await jsonBody(c, z.object({ otio: z.unknown(), autoApprove: z.boolean().optional() }), TIMELINE_JSON_BYTES);
+    const { project, head } = ensureHead(ctx, c.req.param("id"));
+    const exported = otioSourceVersion(body.otio);
+    const fromVersion = exported && ctx.repos.versions.exists(project.id, exported) ? exported : head;
+    const base = resolveTimeline(ctx, project, fromVersion);
+    let timeline;
+    try {
+      timeline = fromOtio(body.otio, project, base);
+    } catch (e) {
+      if (e instanceof OtioImportError) throw badRequest("otio_import", e.message, { missing: e.missing });
+      throw badRequest("otio_import", `Couldn't read that timeline: ${(e as Error).message}`);
+    }
+    const result = proposeChange(ctx, c.var.user, project.id, {
+      fromVersion,
+      timeline,
+      description: "Timeline imported from OTIO",
+      author: actorFor(c.var.user),
+      autoApprove: body.autoApprove,
+    });
+    logActivity(ctx, {
+      projectId: project.id,
+      actor: actorFor(c.var.user),
+      type: "import.otio",
+      summary: `${c.var.user.name} imported an OTIO timeline${fromVersion !== head ? " (exported from an earlier version)" : ""}`,
+      data: { changeId: result.change.id, fromVersion },
+    });
+    return c.json(result, 201);
   });
 
   for (const format of ["srt", "vtt"] as const) {
